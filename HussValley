@@ -1,325 +1,950 @@
--- ==========================================
--- HUSS VALLEY MULTI-UTILITY + JAZZHUB UI
--- Purple/Dark Hub Style, Mobile-Scaled,
--- Touch HUD, Respawn ESP & Fixes
--- ==========================================
-
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
 local UserInputService = game:GetService("UserInputService")
+local CollectionService = game:GetService("CollectionService")
+local TeleportService = game:GetService("TeleportService")
 local TweenService = game:GetService("TweenService")
-local Teams = game:GetService("Teams")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
 
 local VirtualInputManager = nil
 pcall(function()
 	VirtualInputManager = game:GetService("VirtualInputManager")
 end)
 
-local LocalPlayer = Players.LocalPlayer
+local function SafeCloneRef(inst)
+	if type(cloneref) == "function" and inst then
+		local ok, res = pcall(cloneref, inst)
+		if ok and res then return res end
+	end
+	return inst
+end
 
--- Prevent duplicate GUIs on re-execute
 local function GetGuiParent()
-	local parent = nil
-	pcall(function() if gethui then parent = gethui() end end)
-	if not parent then pcall(function() parent = game:GetService("CoreGui") end) end
-	if not parent then parent = LocalPlayer:WaitForChild("PlayerGui") end
-	return parent
+	local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 10)
+	if playerGui then
+		playerGui = SafeCloneRef(playerGui)
+	end
+
+	local target = nil
+	pcall(function()
+		if type(gethui) == "function" then
+			local h = gethui()
+			if h then target = SafeCloneRef(h) end
+		end
+	end)
+
+	if not target then
+		pcall(function()
+			local cg = SafeCloneRef(game:GetService("CoreGui"))
+			local test = Instance.new("Folder")
+			test.Name = "_JH_Test"
+			test.Parent = cg
+			test:Destroy()
+			target = cg
+		end)
+	end
+
+	return target or playerGui
 end
 
 local GuiParent = GetGuiParent()
-do
-	local existing = GuiParent:FindFirstChild("JazzHub_HV_Gui")
-	if existing then existing:Destroy() end
+if not GuiParent then
+	warn("[JazzHub] No valid GUI parent found.")
+	return
 end
 
--- [ THEME (Matches Reference Screenshot) ] --
+local Hub = {
+	genv = (getgenv and getgenv()) or _G,
+	cleaned = false,
+}
+
+if Hub.genv.JazzHubUnload then
+	pcall(Hub.genv.JazzHubUnload)
+end
+if _G.JazzHub_Unload then
+	pcall(_G.JazzHub_Unload)
+end
+
+local function CleanOldContainers(parent)
+	if not parent then return end
+	for _, name in ipairs({ "JazzHub_Custom_Gui", "JazzHub_HV_Gui", "JazzHub_HV_ESP_Folder" }) do
+		local old = parent:FindFirstChild(name)
+		if old then pcall(function() old:Destroy() end) end
+	end
+end
+
+CleanOldContainers(GuiParent)
+pcall(function()
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pg and pg ~= GuiParent then CleanOldContainers(pg) end
+end)
+
+local ESPFolder = Instance.new("Folder")
+ESPFolder.Name = "JazzHub_HV_ESP_Folder"
+ESPFolder.Parent = GuiParent
+
+local CoH = {}
+do
+	local COH = ReplicatedStorage:FindFirstChild("ChickenOrHero")
+	if COH then
+		local Movement = COH:FindFirstChild("Movement")
+		local Game = COH:FindFirstChild("Game")
+		local Gear = COH:FindFirstChild("Gear")
+		local Weapons = COH:FindFirstChild("Weapons")
+		local Progression = COH:FindFirstChild("Progression")
+		local Collectibles = COH:FindFirstChild("Collectibles")
+
+		local function safeRequire(inst)
+			if not inst or not inst:IsA("ModuleScript") then return nil end
+			local ok, mod = pcall(require, inst)
+			return ok and mod or nil
+		end
+
+		CoH.available = true
+		CoH.COH = COH
+		CoH.Game = Game
+		CoH.Session = Game and Game:FindFirstChild("Session") or nil
+		CoH.MapVoteState = Game and Game:FindFirstChild("MapVoteState") or nil
+		CoH.MapVoteEvent = Game and Game:FindFirstChild("MapVoteEvent") or nil
+		CoH.MeleeEvent = Game and Game:FindFirstChild("MeleeEvent") or nil
+		CoH.RescueEvent = Game and Game:FindFirstChild("RescueEvent") or nil
+		CoH.PlayerPreferences = Game and Game:FindFirstChild("PlayerPreferences") or nil
+		CoH.ArmoryEvent = Weapons and Weapons:FindFirstChild("ArmoryEvent") or nil
+		CoH.SpinWheelEvent = COH:FindFirstChild("SpinWheelEvent") or nil
+		CoH.JourneyEvent = Progression and Progression:FindFirstChild("JourneyEvent") or nil
+		CoH.GemEvent = Collectibles and Collectibles:FindFirstChild("GemEvent") or nil
+
+		CoH.MovementProfiles = safeRequire(Movement and Movement:FindFirstChild("MovementProfiles"))
+		CoH.BoostInput = safeRequire(Movement and Movement:FindFirstChild("BoostInput"))
+		CoH.ContactCatchConfig = safeRequire(Game and Game:FindFirstChild("ContactCatchConfig"))
+		CoH.TacklePrediction = safeRequire(Game and Game:FindFirstChild("TacklePrediction"))
+		CoH.RescueConfig = safeRequire(Game and Game:FindFirstChild("RescueConfig"))
+		CoH.GearCatalog = safeRequire(Gear and Gear:FindFirstChild("GearCatalog"))
+		CoH.JourneyConfig = safeRequire(Progression and Progression:FindFirstChild("JourneyConfig"))
+	else
+		CoH.available = false
+	end
+end
+
 local Theme = {
-	BgDark = Color3.fromRGB(24, 23, 30),
-	PanelDark = Color3.fromRGB(32, 30, 39),
-	RowDark = Color3.fromRGB(38, 36, 47),
-	Stroke = Color3.fromRGB(56, 52, 68),
-	Accent = Color3.fromRGB(139, 92, 246),      -- Purple active tab / accent bar
-	AccentHover = Color3.fromRGB(157, 118, 250),
-	ToggleOn = Color3.fromRGB(34, 197, 94),     -- Green ON pill
-	ToggleOff = Color3.fromRGB(60, 57, 74),
-	TextMain = Color3.fromRGB(240, 239, 246),
-	TextMuted = Color3.fromRGB(165, 162, 180),
-	Danger = Color3.fromRGB(239, 68, 68),
+	Bg = Color3.fromRGB(14, 11, 22),
+	Surface = Color3.fromRGB(22, 17, 35),
+	Card = Color3.fromRGB(30, 24, 48),
+	CardHover = Color3.fromRGB(39, 31, 62),
+	Stroke = Color3.fromRGB(88, 56, 152),
+	Accent = Color3.fromRGB(147, 51, 234),
+	AccentBright = Color3.fromRGB(192, 132, 252),
+	On = Color3.fromRGB(22, 163, 74),
+	Off = Color3.fromRGB(58, 49, 78),
+	Text = Color3.fromRGB(246, 243, 255),
+	Muted = Color3.fromRGB(168, 158, 196),
+	Danger = Color3.fromRGB(220, 38, 38),
 	Warn = Color3.fromRGB(217, 119, 6),
 }
 
--- [ CONFIGURATION ] --
 local Config = {
 	ESP_Enabled = true,
 	AutoDodge_Enabled = true,
+	AutoMelee_Enabled = false,
+	AutoRevive_Enabled = false,
+	AutoClone_Enabled = false,
+	AutoGems_Enabled = false,
+	GemSkipDanger = true,
+	AutoCross_Enabled = false,
+	AutoJoin_Enabled = false,
+	ClosePopups_Enabled = true,
 	SpeedBoost_Enabled = false,
 	Alerts_Enabled = true,
 	TouchHUD_Enabled = UserInputService.TouchEnabled,
 
-	DodgeRadius = 16,
-	DodgeCooldown = 1.5,
+	AutoRunnerFarm_Enabled = false,
+	AutoCatcherChase_Enabled = false,
+	AutoTackle_Enabled = true,
+	AutoSpinWheel_Enabled = false,
+	AutoClaimJourney_Enabled = false,
+	AutoMapVote_Enabled = false,
+	AntiAFK_Enabled = true,
+	DisableBuiltinAFK_Enabled = false,
+	MapVoteSlot = "Map 1",
+	WheelSpinInterval = 6,
+	WheelMinimumCredits = 1,
+	JourneyClaimInterval = 3.0,
+	AvoidCatchers = true,
+	PredictionTime = 0.65,
+	AvoidStrength = 1.8,
+	PanicDistance = 15,
+	CatcherPrediction = 0.45,
+	SmartPriority = true,
+	SmoothMovement = true,
+	TurnRate = 9,
+	SmoothTurn = true,
+	TurnRateCatcher = 14,
+	SafezoneDepthRatio = 0.52,
+	SafezoneEdgeMargin = 4.5,
+	EdgeRayHeight = 12,
+	EdgeRayDepth = 52,
+	EdgeLookAhead = 14,
+
+	DodgeRadius = 24,
+	DodgeCooldown = 1.15,
 	DodgeKey = Enum.KeyCode.Q,
-	CustomDodgeFunc = nil, -- Optional: function() ... end if game ignores KeyCode.Q
+	DodgeDashDistance = 11,
+	DodgeImpulsePower = 62,
+	DodgeMethod = "Hybrid",
+
+	MeleeReach = 8,
+	MeleeCooldown = 0.28,
+	TackleRange = 12,
+	TackleCooldown = 1.2,
+	ReviveRange = 14,
+	GemRange = 220,
+	FlightSpeed = 62,
+	UseMouseClickMelee = true,
 
 	BoostSpeed = 26,
 	FallbackNormalSpeed = 16,
-	ForceSpeedLoop = true, -- Re-applies speed if game resets WalkSpeed every frame
+	ForceSpeedLoop = true,
 
-	ChaserTeamName = "Chaser",
+	ChaserKeyword = "chaser",
 	ESPInterval = 0.25,
+	CacheInterval = 2.0,
 	MenuToggleKey = Enum.KeyCode.RightShift,
 }
 
+local Hooks = _G.JazzHub_Hooks or {
+	IsChaser = nil,
+	IsDowned = nil,
+	Dodge = nil,
+	Catch = nil,
+	Revive = nil,
+	Clone = nil,
+}
+_G.JazzHub_Hooks = Hooks
+
 local DodgeKeyPresets = {
-	Enum.KeyCode.Q,
-	Enum.KeyCode.E,
-	Enum.KeyCode.F,
-	Enum.KeyCode.R,
-	Enum.KeyCode.C,
-	Enum.KeyCode.X,
-	Enum.KeyCode.LeftShift,
-	Enum.KeyCode.Space,
+	Enum.KeyCode.Q, Enum.KeyCode.E, Enum.KeyCode.F, Enum.KeyCode.R,
+	Enum.KeyCode.C, Enum.KeyCode.X, Enum.KeyCode.LeftShift, Enum.KeyCode.Space,
+}
+local MAP_VOTE_SLOT_IDS = { "Map 1", "Map 2", "Map 3" }
+
+local State = {
+	Unloaded = false,
+	ActiveController = "None",
+	CustomFinishPos = nil,
+	IsDodging = false,
+	IsFlyingToFinish = false,
+	IsAutoMeleeRunning = false,
+	AwaitingKeybind = false,
+	LastDodgeTime = -math.huge,
+	LastMeleeTime = -math.huge,
+	LastTackleTime = -math.huge,
+	LastCloneTime = -math.huge,
+	LastESPUpdate = 0,
+	LastCacheUpdate = 0,
+	LastFPS = 0,
+	LastViewport = Vector2.zero,
+	ClosestChaserDist = math.huge,
+	SavedWalkSpeed = nil,
+	FlightGoal = nil,
+	FlightTargetPlayer = nil,
+	FlightStopRadius = 4,
+	FlightDoneText = nil,
+
+	meleeId = 0,
+	profile = nil,
+	profileRole = nil,
+	ping = 0,
+	pingAt = 0,
+	wheelSpinning = false,
+	wheelCredits = 0,
+	wheelNextAttemptAt = -math.huge,
+	wheelLastStateAt = -math.huge,
+	wheelSpinCount = 0,
+	journeyLoaded = false,
+	journeySeasonId = nil,
+	journeyClaimInFlight = false,
+	journeyLastClaimAt = -math.huge,
+	mapVoteLastActionAt = -math.huge,
+	afkLastRequestAt = -math.huge,
+	reviveActiveUserId = nil,
+	reviveStartedAt = 0,
+
+	runnerPath = Vector3.zero,
+	runnerGoal = nil,
+	routeActive = false,
+	routeComplete = false,
+	routeStartSide = nil,
+	routeTargetSide = nil,
+	routeCompletePos = nil,
+	routeCompleteAt = -math.huge,
+	edgeRisk = false,
+	edgeDirection = Vector3.zero,
+	catchers = {},
+	catcherCacheAt = 0,
+	threats = {},
+	threatAt = 0,
+	catcherTarget = nil,
+	catcherPath = Vector3.zero,
 }
 
-local LastDodgeTime = -math.huge
-local LastESPUpdate = 0
-local LastViewportSize = Vector2.zero
-local IsDodging = false
-local AwaitingDodgeKeybind = false
-local SavedNormalSpeed = nil
-local Unloaded = false
-local ClosestChaserDist = math.huge
+local Cache = {
+	Gems = {},
+	FinishParts = {},
+	SafeA = nil,
+	SafeB = nil,
+	SafeMap = nil,
+	Field = nil,
+	InvisWall = nil,
+	FloorParams = nil,
+	WallParams = nil,
+}
+
 local Connections = {}
 local ToggleSetters = {}
 local KeybindLabels = {}
-local ESPObjects = {} -- [Player] = Highlight (also tracks even if Character swaps)
+local ESPObjects = {}
+local StatusLabel, SubStatusLabel, FlyBtn
 
-local function TrackConn(conn)
-	table.insert(Connections, conn)
+local function Track(conn)
+	if conn then table.insert(Connections, conn) end
 	return conn
 end
 
--- [ 1. ROLE DETECTION HELPER (Multi-heuristic for Huss Valley) ] --
-local function ContainsChaserKeyword(str)
-	if type(str) ~= "string" then return false end
-	local lower = string.lower(str)
-	return string.find(lower, string.lower(Config.ChaserTeamName), 1, true) ~= nil
-		or string.find(lower, "killer", 1, true) ~= nil
-		or string.find(lower, "hunter", 1, true) ~= nil
-		or string.find(lower, "tagger", 1, true) ~= nil
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
+end
+
+local CONTROLLER_RANK = {
+	None = 0,
+	Cross = 1,
+	Gems = 2,
+	Fly = 3,
+	Melee = 4,
+	Dodge = 5,
+}
+
+local function CanClaimController(name)
+	if State.Unloaded then return false end
+	if State.ActiveController == name then return true end
+	return (CONTROLLER_RANK[name] or 0) >= (CONTROLLER_RANK[State.ActiveController] or 0)
+end
+
+local function ClaimController(name)
+	if not CanClaimController(name) then return false end
+	State.ActiveController = name
+	return true
+end
+
+local function ReleaseController(name)
+	if State.ActiveController == name then
+		State.ActiveController = "None"
+	end
+end
+
+local CHASER_WORDS = { "chaser", "killer", "hunter", "tagger", "seeker", "murderer", "catcher", "it" }
+
+local function HasChaserWord(val)
+	if type(val) ~= "string" or val == "" then return false end
+	local s = string.lower(val)
+	if Config.ChaserKeyword ~= "" and string.find(s, string.lower(Config.ChaserKeyword), 1, true) then
+		return true
+	end
+	for _, w in ipairs(CHASER_WORDS) do
+		if string.find(s, w, 1, true) then return true end
+	end
+	return false
+end
+
+local function HasChaserTag(obj)
+	if not obj then return false end
+	local ok, tags = pcall(function() return CollectionService:GetTags(obj) end)
+	if ok and type(tags) == "table" then
+		for _, tag in ipairs(tags) do
+			if HasChaserWord(tag) then return true end
+		end
+	end
+	return false
 end
 
 local function IsChaser(player)
 	if not player then return false end
-
-	local team = player.Team
-	if team and ContainsChaserKeyword(team.Name) then
-		return true
+	if type(Hooks.IsChaser) == "function" then
+		local ok, res = pcall(Hooks.IsChaser, player)
+		if ok and type(res) == "boolean" then return res end
 	end
 
-	for _, attrName in ipairs({ "IsChaser", "Chaser", "IsKiller", "Killer" }) do
-		if player:GetAttribute(attrName) == true then
-			return true
-		end
-	end
+	local roleAttr = player:GetAttribute("GameRole")
+	if roleAttr == "Catcher" or HasChaserWord(roleAttr) then return true end
+	if HasChaserTag(player) then return true end
+	if player.Team and HasChaserWord(player.Team.Name) then return true end
 
-	for _, attrName in ipairs({ "Role", "Team", "Class", "State" }) do
-		local val = player:GetAttribute(attrName)
-		if ContainsChaserKeyword(val) then
-			return true
-		end
+	for _, k in ipairs({ "IsChaser", "Chaser", "IsKiller", "Killer", "IsHunter", "Hunter", "IsCatcher", "Catcher" }) do
+		if player:GetAttribute(k) == true then return true end
 	end
 
 	local char = player.Character
 	if char then
-		for _, attrName in ipairs({ "IsChaser", "Chaser", "IsKiller", "Killer" }) do
-			if char:GetAttribute(attrName) == true then
-				return true
-			end
+		if HasChaserTag(char) then return true end
+		for _, k in ipairs({ "IsChaser", "Chaser", "IsKiller", "Killer", "IsHunter", "Hunter", "IsCatcher", "Catcher" }) do
+			if char:GetAttribute(k) == true then return true end
 		end
-		for _, attrName in ipairs({ "Role", "Team", "Class" }) do
-			if ContainsChaserKeyword(char:GetAttribute(attrName)) then
-				return true
-			end
-		end
-		-- Common tool/tag indicators
 		for _, child in ipairs(char:GetChildren()) do
-			if (child:IsA("Tool") or child:IsA("BoolValue") or child:IsA("StringValue")) and ContainsChaserKeyword(child.Name) then
-				return true
+			if (child:IsA("Tool") or child:IsA("BoolValue")) and HasChaserWord(child.Name) then
+				if not child:IsA("BoolValue") or child.Value then return true end
 			end
 		end
 	end
-
-	local backpack = player:FindFirstChildOfClass("Backpack")
-	if backpack then
-		for _, tool in ipairs(backpack:GetChildren()) do
-			if tool:IsA("Tool") and ContainsChaserKeyword(tool.Name) then
-				return true
-			end
-		end
-	end
-
 	return false
 end
 
-local function IsAliveCharacter(char)
-	if not char or not char.Parent then return false end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	return hum ~= nil and hum.Health > 0
-end
-
-local function GetRootPart(char)
+local function GetRoot(char)
 	if not char then return nil end
 	return char:FindFirstChild("HumanoidRootPart")
 		or char:FindFirstChild("Torso")
 		or char:FindFirstChild("UpperTorso")
 end
 
--- [ 2. ROLE-BASED ESP ] --
-local function ClearAllESP()
-	for player, hl in pairs(ESPObjects) do
-		if hl then pcall(function() hl:Destroy() end) end
-		ESPObjects[player] = nil
+local function IsDowned(char)
+	if not char then return false end
+	if type(Hooks.IsDowned) == "function" then
+		local ok, res = pcall(Hooks.IsDowned, char)
+		if ok and type(res) == "boolean" then return res end
 	end
-	for _, player in ipairs(Players:GetPlayers()) do
-		local char = player.Character
-		local highlight = char and char:FindFirstChild("HV_ESP")
-		if highlight then highlight:Destroy() end
-	end
+	if char:GetAttribute("RescueAvailable") == true and char:GetAttribute("Ragdolled") == true then return true end
+	if char:GetAttribute("Downed") == true or char:GetAttribute("IsDowned") == true then return true end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	return hum ~= nil and hum.Health > 0 and hum:GetState() == Enum.HumanoidStateType.PlatformStand
 end
 
-local function ApplyPlayerESP(player)
-	if Unloaded or player == LocalPlayer then return end
-	local char = player.Character
-	if not char or not char.Parent then return end
-
-	if not Config.ESP_Enabled then
-		local existing = char:FindFirstChild("HV_ESP")
-		if existing then existing:Destroy() end
-		if ESPObjects[player] then
-			pcall(function() ESPObjects[player]:Destroy() end)
-			ESPObjects[player] = nil
-		end
-		return
-	end
-
-	local highlight = ESPObjects[player]
-	if not highlight or not highlight.Parent then
-		local existing = char:FindFirstChild("HV_ESP")
-		if existing then existing:Destroy() end
-
-		highlight = Instance.new("Highlight")
-		highlight.Name = "HV_ESP"
-		highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-		highlight.FillTransparency = 0.48
-		highlight.OutlineTransparency = 0
-		highlight.Parent = GuiParent -- Parenting to GuiParent avoids character-reset wipeouts
-		ESPObjects[player] = highlight
-	end
-
-	if highlight.Adornee ~= char then
-		highlight.Adornee = char
-	end
-
-	local chaser = IsChaser(player)
-	local targetFill = chaser and Color3.fromRGB(239, 68, 68) or Color3.fromRGB(34, 197, 94)
-	local targetOutline = Color3.fromRGB(255, 255, 255)
-
-	if highlight.FillColor ~= targetFill then highlight.FillColor = targetFill end
-	if highlight.OutlineColor ~= targetOutline then highlight.OutlineColor = targetOutline end
+local function IsAlive(char)
+	if not char or not char.Parent then return false end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	return hum ~= nil and hum.Health > 0 and not IsDowned(char)
 end
 
-local function UpdateESP()
-	if Unloaded then return end
-	if not Config.ESP_Enabled then
-		ClearAllESP()
-		return
-	end
-
-	for player, hl in pairs(ESPObjects) do
-		if not player.Parent or not player.Character or not player.Character.Parent then
-			if hl then pcall(function() hl:Destroy() end) end
-			ESPObjects[player] = nil
-		end
-	end
-
-	for _, player in ipairs(Players:GetPlayers()) do
-		ApplyPlayerESP(player)
-	end
-end
-
--- [ 3. AUTO-DODGE & PROXIMITY ] --
-local function TriggerDodgeKey(ignoreCooldown)
-	if IsDodging or Unloaded then return end
-	local now = os.clock()
-	if not ignoreCooldown and (now - LastDodgeTime) < Config.DodgeCooldown then
-		return
-	end
-
-	IsDodging = true
-	LastDodgeTime = now
-
-	task.spawn(function()
-		local usedCustom = false
-		if type(Config.CustomDodgeFunc) == "function" then
-			local ok, res = pcall(Config.CustomDodgeFunc)
-			usedCustom = ok and (res ~= false)
-		end
-
-		if not usedCustom then
-			local fired = false
-			if VirtualInputManager then
-				local ok = pcall(function()
-					VirtualInputManager:SendKeyEvent(true, Config.DodgeKey, false, game)
-					task.wait(0.06)
-					VirtualInputManager:SendKeyEvent(false, Config.DodgeKey, false, game)
-				})
-				fired = ok
-			end
-
-			-- Fallback micro-dash if VirtualInputManager is blocked/unavailable (common on some mobile executors)
-			if not fired then
-				local char = LocalPlayer.Character
-				local root = GetRootPart(char)
-				local hum = char and char:FindFirstChildOfClass("Humanoid")
-				if root and hum then
-					local dir = hum.MoveDirection.Magnitude > 0.1 and hum.MoveDirection.Unit or root.CFrame.LookVector
-					root.CFrame = root.CFrame + dir * 6
-				end
-			end
-		end
-
-		task.wait(0.1)
-		IsDodging = false
+local function RefreshPing(now)
+	if now - State.pingAt < 0.5 then return end
+	State.pingAt = now
+	pcall(function()
+		State.ping = math.max(LocalPlayer:GetNetworkPing() * 0.5, 0)
 	end)
 end
 
-local function CheckAutoDodge()
-	ClosestChaserDist = math.huge
-	if Unloaded then return end
+local function GetCoHBaseSpeed(role)
+	if not CoH.available or not CoH.MovementProfiles then return 16 end
+	role = role or tostring(LocalPlayer:GetAttribute("GameRole") or "Lobby")
+	if State.profile and State.profileRole == role then
+		return State.profile.MaxSpeed or 16
+	end
+	local ok, profile = pcall(CoH.MovementProfiles.get, role, LocalPlayer)
+	if ok and type(profile) == "table" then
+		State.profile = profile
+		State.profileRole = role
+		return profile.MaxSpeed or 16
+	end
+	return 16
+end
 
-	local myChar = LocalPlayer.Character
-	if not IsAliveCharacter(myChar) then return end
-	local myRoot = GetRootPart(myChar)
+local function FindActiveField()
+	local activeMap = CoH.Game and CoH.Game:FindFirstChild("ActiveMap")
+	local map = (activeMap and activeMap:IsA("ObjectValue") and activeMap.Value) or nil
+	if map and map:IsDescendantOf(workspace) then
+		return map, map:FindFirstChild("Field") or map:FindFirstChild("Field", true)
+	end
+	for _, obj in ipairs(workspace:GetChildren()) do
+		local field = obj:FindFirstChild("Field")
+		if field then return obj, field end
+	end
+	return nil, nil
+end
+
+local function RefreshRayCache()
+	local map, field = FindActiveField()
+	local wall = field and field:FindFirstChild("InvisWall", true) or nil
+	if Cache.SafeMap == map and Cache.Field == field and Cache.InvisWall == wall and Cache.FloorParams then
+		return
+	end
+	Cache.SafeMap = map
+	Cache.Field = field
+	Cache.InvisWall = wall
+
+	local floorParams = RaycastParams.new()
+	floorParams.FilterType = Enum.RaycastFilterType.Include
+	floorParams.FilterDescendantsInstances = (field or map) and { field or map } or {}
+	floorParams.IgnoreWater = true
+	Cache.FloorParams = floorParams
+
+	if wall then
+		local wallParams = RaycastParams.new()
+		wallParams.FilterType = Enum.RaycastFilterType.Include
+		wallParams.FilterDescendantsInstances = { wall }
+		wallParams.IgnoreWater = true
+		Cache.WallParams = wallParams
+	else
+		Cache.WallParams = nil
+	end
+end
+
+local function HasFloorAt(point, y)
+	local map = Cache.SafeMap
+	if not map then return true end
+	RefreshRayCache()
+	local params = Cache.FloorParams
+	if not params or #params.FilterDescendantsInstances == 0 then return false end
+	local origin = Vector3.new(point.X, math.max(y + 12, point.Y + 10), point.Z)
+	local hit = workspace:Raycast(origin, Vector3.new(0, -(Config.EdgeRayHeight + Config.EdgeRayDepth), 0), params)
+	return hit ~= nil and hit.Normal.Y >= 0.35
+end
+
+local function InvisWallHit(position, direction, distance)
+	local dir = flat(direction)
+	if dir.Magnitude < 0.05 then return nil end
+	RefreshRayCache()
+	if not Cache.WallParams then return nil end
+	return workspace:Raycast(Vector3.new(position.X, position.Y + 2.5, position.Z), dir.Unit * distance, Cache.WallParams)
+end
+
+local function RotateFlat(dir, angleDeg)
+	local r = math.rad(angleDeg)
+	local c, s = math.cos(r), math.sin(r)
+	return Vector3.new(dir.X * c - dir.Z * s, 0, dir.X * s + dir.Z * c)
+end
+
+local function GetBounds(inst)
+	if not inst then return nil end
+	local minP = Vector3.new(math.huge, math.huge, math.huge)
+	local maxP = Vector3.new(-math.huge, -math.huge, -math.huge)
+	local found = false
+	local function add(part)
+		local p, h = part.Position, part.Size * 0.5
+		minP = Vector3.new(math.min(minP.X, p.X - h.X), math.min(minP.Y, p.Y - h.Y), math.min(minP.Z, p.Z - h.Z))
+		maxP = Vector3.new(math.max(maxP.X, p.X + h.X), math.max(maxP.Y, p.Y + h.Y), math.max(maxP.Z, p.Z + h.Z))
+		found = true
+	end
+	if inst:IsA("BasePart") then add(inst) end
+	for _, d in ipairs(inst:GetDescendants()) do
+		if d:IsA("BasePart") then add(d) end
+	end
+	return found and minP or nil, maxP
+end
+
+local FINISH_HINTS = { "finish", "goal", "endzone", "checkpoint_end", "escape", "exit", "safezone", "safe_zone" }
+local GEM_HINTS = { "gem", "crystal", "coin", "shard" }
+
+local function RefreshWorldCache(force)
+	local now = os.clock()
+	if not force and (now - State.LastCacheUpdate) < Config.CacheInterval then return end
+	State.LastCacheUpdate = now
+
+	local gems, finishes = {}, {}
+	local runnerGems = workspace:FindFirstChild("LocalRunnerGems")
+	if runnerGems then
+		for _, obj in ipairs(runnerGems:GetChildren()) do
+			if obj:IsA("BasePart") then table.insert(gems, obj) end
+		end
+	end
+
+	local map, field = FindActiveField()
+	if field then
+		Cache.SafeA, Cache.SafeB = nil, nil
+		for _, name in ipairs({ "SafezoneASide", "SafeZoneASide" }) do
+			local z = field:FindFirstChild(name, true)
+			if z then
+				local minP, maxP = GetBounds(z)
+				if minP then Cache.SafeA = { name = z.Name, min = minP, max = maxP, center = (minP + maxP) * 0.5 } end
+				break
+			end
+		end
+		for _, name in ipairs({ "SafezoneBSide", "SafeZoneBSide" }) do
+			local z = field:FindFirstChild(name, true)
+			if z then
+				local minP, maxP = GetBounds(z)
+				if minP then Cache.SafeB = { name = z.Name, min = minP, max = maxP, center = (minP + maxP) * 0.5 } end
+				break
+			end
+		end
+		Cache.SafeMap = map
+		RefreshRayCache()
+	end
+
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			local lower = string.lower(obj.Name)
+			for _, h in ipairs(FINISH_HINTS) do
+				if string.find(lower, h, 1, true) then
+					table.insert(finishes, obj)
+					break
+				end
+			end
+			if not runnerGems then
+				for _, h in ipairs(GEM_HINTS) do
+					if string.find(lower, h, 1, true) then
+						table.insert(gems, obj)
+						break
+					end
+				end
+			end
+		end
+	end
+	Cache.Gems = gems
+	Cache.FinishParts = finishes
+end
+
+local function InZone(pos, zone)
+	if not zone then return false end
+	return pos.X >= zone.min.X and pos.X <= zone.max.X
+		and pos.Z >= zone.min.Z and pos.Z <= zone.max.Z
+		and pos.Y >= zone.min.Y - 8 and pos.Y <= zone.max.Y + 8
+end
+
+local function ZoneDeepPoint(zone, other, y)
+	if not zone then return nil end
+	local delta = other and flat(zone.center - other.center) or Vector3.zero
+	local inward = Vector3.zero
+	if delta.Magnitude > 0.05 then
+		inward = math.abs(delta.X) >= math.abs(delta.Z)
+			and Vector3.new(delta.X >= 0 and 1 or -1, 0, 0)
+			or Vector3.new(0, 0, delta.Z >= 0 and 1 or -1)
+	end
+	local size = zone.max - zone.min
+	local half = math.abs(inward.X) >= math.abs(inward.Z) and math.abs(size.X) * 0.5 or math.abs(size.Z) * 0.5
+	local margin = math.min(Config.SafezoneEdgeMargin, math.max(0, half - 0.75))
+	local depth = math.min(math.max(0, half - margin), half * Config.SafezoneDepthRatio)
+	local p = zone.center + inward * depth
+	return Vector3.new(
+		math.clamp(p.X, zone.min.X + margin, zone.max.X - margin),
+		y,
+		math.clamp(p.Z, zone.min.Z + margin, zone.max.Z - margin)
+	)
+end
+
+local function ChooseSafeGoal(pos)
+	RefreshWorldCache(false)
+	local a, b = Cache.SafeA, Cache.SafeB
+	if not a or not b then return nil end
+
+	if not State.routeActive or not State.routeTargetSide then
+		local start = InZone(pos, a) and a or (InZone(pos, b) and b or (flat(pos - a.center).Magnitude <= flat(pos - b.center).Magnitude and a or b))
+		local target = start == a and b or a
+		State.routeActive = true
+		State.routeComplete = false
+		State.routeStartSide = start.name
+		State.routeTargetSide = target.name
+		State.runnerGoal = ZoneDeepPoint(target, start, pos.Y) or Vector3.new(target.center.X, pos.Y, target.center.Z)
+		return State.runnerGoal
+	end
+
+	local target = State.routeTargetSide == a.name and a or b
+	local other = target == a and b or a
+	if InZone(pos, target) then
+		local moved = State.routeCompletePos and flat(pos - State.routeCompletePos).Magnitude or 0
+		if State.routeComplete and moved >= 5 and (os.clock() - State.routeCompleteAt) >= 0.25 then
+			State.routeComplete = false
+			State.routeStartSide = target.name
+			State.routeTargetSide = other.name
+			State.runnerGoal = ZoneDeepPoint(other, target, pos.Y) or Vector3.new(other.center.X, pos.Y, other.center.Z)
+			return State.runnerGoal
+		end
+		if not State.routeComplete then
+			State.routeComplete = true
+			State.routeCompletePos = pos
+			State.routeCompleteAt = os.clock()
+		end
+		return nil
+	end
+
+	State.runnerGoal = ZoneDeepPoint(target, other, pos.Y) or Vector3.new(target.center.X, pos.Y, target.center.Z)
+	return State.runnerGoal
+end
+
+local function GroundSupportScore(pos, dir, y)
+	dir = flat(dir)
+	if dir.Magnitude < 0.05 then return 0 end
+	dir = dir.Unit
+	local side = Vector3.new(-dir.Z, 0, dir.X)
+	local score = 0
+	if HasFloorAt(pos + dir * 6, y) then score += 2 end
+	if HasFloorAt(pos + dir * 14, y) then score += 2 end
+	if HasFloorAt(pos + dir * 24, y) then score += 1 end
+	if HasFloorAt(pos + dir * 14 + side * 3, y) then score += 1 end
+	if HasFloorAt(pos + dir * 14 - side * 3, y) then score += 1 end
+	return score
+end
+
+local function ChooseEdgeDirection(pos, desired, goal)
+	desired = flat(desired)
+	if desired.Magnitude < 0.05 then return Vector3.zero, false end
+	desired = desired.Unit
+	local clear = not InvisWallHit(pos, desired, Config.EdgeLookAhead) and GroundSupportScore(pos, desired, pos.Y) >= 4
+	if clear then
+		State.edgeRisk = false
+		State.edgeDirection = desired
+		return desired, false
+	end
+
+	local center = (Cache.SafeA and Cache.SafeB) and ((Cache.SafeA.center + Cache.SafeB.center) * 0.5) or nil
+	local inward = center and flat(center - pos) or Vector3.zero
+	if inward.Magnitude > 0.05 then inward = inward.Unit else inward = -desired end
+
+	local candidates = { inward, RotateFlat(inward, 35), RotateFlat(inward, -35), RotateFlat(inward, 70), RotateFlat(inward, -70), RotateFlat(desired, 90), RotateFlat(desired, -90) }
+	local best, bestScore = inward, -math.huge
+	for _, c in ipairs(candidates) do
+		if not InvisWallHit(pos, c, 10) then
+			local score = GroundSupportScore(pos, c, pos.Y) * 4 + c:Dot(flat(goal - pos).Unit) * 3
+			if score > bestScore then bestScore = score; best = c.Unit end
+		end
+	end
+	State.edgeRisk = true
+	State.edgeDirection = best
+	return best, true
+end
+
+local function RefreshCatchers(now)
+	if (now - State.catcherCacheAt) < 0.12 then return end
+	State.catcherCacheAt = now
+	table.clear(State.catchers)
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer and IsChaser(p) and IsAlive(p.Character) then
+			table.insert(State.catchers, p)
+		end
+	end
+end
+
+local function UpdateThreats(now, pos)
+	if (now - State.threatAt) < 0.05 then return State.threats end
+	State.threatAt = now
+	table.clear(State.threats)
+	for _, p in ipairs(State.catchers) do
+		local r = GetRoot(p.Character)
+		if r then
+			local cur = flat(r.Position)
+			local dist = (cur - pos).Magnitude
+			if dist <= 105 then
+				local vel = flat(r.AssemblyLinearVelocity)
+				local pred = cur + vel * math.clamp(Config.PredictionTime + State.ping * 0.85, 0.28, 1.15)
+				table.insert(State.threats, {
+					player = p,
+					position = cur,
+					distance = dist,
+					predicted = pred,
+					tackle = p.Character and p.Character:GetAttribute("TackleActive") == true,
+				})
+			end
+		end
+	end
+	table.sort(State.threats, function(a, b) return a.distance < b.distance end)
+	return State.threats
+end
+
+local function ChooseRunnerDirection(pos, goal, threats)
+	local desired = flat(goal - pos)
+	if desired.Magnitude < 0.05 then return Vector3.zero end
+	desired = desired.Unit
+	if not Config.AvoidCatchers or #threats == 0 then return desired end
+
+	local candidates = { desired }
+	for _, ang in ipairs({ 16, -16, 32, -32, 48, -48, 68, -68, 86, -86 }) do
+		table.insert(candidates, RotateFlat(desired, ang))
+	end
+
+	local best, bestScore = desired, -math.huge
+	for _, c in ipairs(candidates) do
+		if not InvisWallHit(pos, c, 14) then
+			local score = c:Dot(desired) * 10
+			for _, th in ipairs(threats) do
+				local away = flat(pos - th.predicted)
+				if away.Magnitude > 0.05 then
+					local weight = (th.distance <= Config.PanicDistance and 14 or 5) * Config.AvoidStrength
+					if th.tackle then weight *= 1.4 end
+					score += c:Dot(away.Unit) * weight
+				end
+			end
+			if score > bestScore then bestScore = score; best = c.Unit end
+		end
+	end
+	return best
+end
+
+local function FindFinishLine()
+	if typeof(State.CustomFinishPos) == "Vector3" then return nil end
+	RefreshWorldCache(false)
+	local myRoot = GetRoot(LocalPlayer.Character)
+	if myRoot and Cache.SafeA and Cache.SafeB then
+		local dA = (myRoot.Position - Cache.SafeA.center).Magnitude
+		local dB = (myRoot.Position - Cache.SafeB.center).Magnitude
+		local target = dA <= dB and Cache.SafeB or Cache.SafeA
+		local p = Instance.new("Part")
+		p.Position = target.center
+		return p
+	end
+	for i = #Cache.FinishParts, 1, -1 do
+		local p = Cache.FinishParts[i]
+		if p and p.Parent then return p end
+		table.remove(Cache.FinishParts, i)
+	end
+	return nil
+end
+
+local function StopFlight(reason)
+	State.IsFlyingToFinish = false
+	State.FlightGoal = nil
+	State.FlightTargetPlayer = nil
+	ReleaseController("Fly")
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Parent then hum.PlatformStand = false end
+	if FlyBtn and FlyBtn.Parent then
+		FlyBtn.Text = "Fly To Finish"
+		FlyBtn.BackgroundColor3 = Theme.Accent
+	end
+	if SubStatusLabel and reason then SubStatusLabel.Text = reason end
+end
+
+local function GetClearFlightStep(root, currentPos, targetPos, stepDist)
+	local toTarget = targetPos - currentPos
+	local dist = toTarget.Magnitude
+	if dist <= stepDist then return targetPos end
+
+	local dir = toTarget.Unit
+	local rayParams = RaycastParams.new()
+	rayParams.FilterDescendantsInstances = { root.Parent, ESPFolder }
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+
+	local hit = workspace:Raycast(currentPos, dir * math.min(stepDist + 3, dist), rayParams)
+	if not hit then return currentPos + dir * stepDist end
+
+	for _, liftY in ipairs({ 6, 12, 18, 26 }) do
+		if not workspace:Raycast(currentPos + Vector3.new(0, liftY, 0), dir * (stepDist + 2), rayParams) then
+			return currentPos + Vector3.new(0, math.min(liftY, stepDist * 1.5), 0)
+		end
+	end
+	return currentPos + Vector3.new(0, stepDist * 0.75, 0)
+end
+
+local function RequestFlight(controllerName, targetPos, stopRadius, doneText, targetPlayer)
+	if not ClaimController(controllerName) then return end
+	State.FlightGoal = targetPos
+	State.FlightStopRadius = stopRadius or 4
+	State.FlightDoneText = doneText
+	State.FlightTargetPlayer = targetPlayer
+end
+
+local function StepFlightController(dt)
+	if State.ActiveController == "Dodge" or State.IsDodging or not State.FlightGoal then return end
+	local char = LocalPlayer.Character
+	local root = GetRoot(char)
+	if not root then return end
+
+	local goal = State.FlightGoal
+	if State.FlightTargetPlayer and State.FlightTargetPlayer.Character then
+		local tRoot = GetRoot(State.FlightTargetPlayer.Character)
+		if tRoot then
+			goal = tRoot.Position - tRoot.CFrame.LookVector * 2.2 + Vector3.new(0, 1.5, 0)
+		end
+	end
+
+	local remaining = goal - root.Position
+	if remaining.Magnitude <= State.FlightStopRadius then
+		root.AssemblyLinearVelocity = Vector3.zero
+		if State.IsFlyingToFinish then
+			StopFlight(State.FlightDoneText or "Arrived at finish target.")
+		else
+			State.FlightGoal = nil
+			ReleaseController(State.ActiveController)
+		end
+		return
+	end
+
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if hum and not hum.PlatformStand then hum.PlatformStand = true end
+
+	local stepDist = math.min(Config.FlightSpeed * dt, remaining.Magnitude)
+	local desiredPos = GetClearFlightStep(root, root.Position, goal, stepDist)
+	local alpha = math.clamp(1 - math.exp(-14 * dt), 0.15, 1)
+	local nextPos = root.Position:Lerp(desiredPos, alpha)
+	local desiredVel = (desiredPos - root.Position) / math.max(dt, 1 / 60)
+
+	root.AssemblyLinearVelocity = desiredVel * 0.25
+	root.CFrame = CFrame.lookAt(nextPos, goal)
+end
+
+local function FlyToFinish()
+	if State.Unloaded then return end
+	if State.IsFlyingToFinish then
+		StopFlight("Flight cancelled.")
+		return
+	end
+
+	local targetPos = State.CustomFinishPos
+	if not targetPos then
+		local finishPart = FindFinishLine()
+		if not finishPart then
+			if SubStatusLabel then SubStatusLabel.Text = "Finish line not found! Use 'Set Finish Here'." end
+			return
+		end
+		targetPos = finishPart.Position + Vector3.new(0, 6, 0)
+		if not finishPart.Parent then pcall(function() finishPart:Destroy() end) end
+	end
+
+	State.IsFlyingToFinish = true
+	if FlyBtn and FlyBtn.Parent then
+		FlyBtn.Text = "Cancel Flight"
+		FlyBtn.BackgroundColor3 = Theme.Danger
+	end
+	RequestFlight("Fly", targetPos, 3.5, "Arrived at finish target.", nil)
+	if SubStatusLabel then SubStatusLabel.Text = "Flying to finish..." end
+end
+
+local function FirePromptOrClick(instance)
+	if not instance then return end
+	if instance:IsA("ProximityPrompt") then
+		pcall(function() if fireproximityprompt then fireproximityprompt(instance) end end)
+		pcall(function() instance:InputHoldBegin(); task.wait(0.05); instance:InputHoldEnd() end)
+	elseif instance:IsA("ClickDetector") then
+		pcall(function() if fireclickdetector then fireclickdetector(instance) end end)
+	end
+end
+
+local function StepAutoRevive()
+	if not Config.AutoRevive_Enabled then return end
+	local myRoot = GetRoot(LocalPlayer.Character)
 	if not myRoot then return end
 
-	local amChaser = IsChaser(LocalPlayer)
+	local rescueRange = (CoH.RescueConfig and tonumber(CoH.RescueConfig.Range)) or Config.ReviveRange
+	local rescueHold = (CoH.RescueConfig and tonumber(CoH.RescueConfig.HoldSeconds)) or 1.2
+	local rescueGrace = (CoH.RescueConfig and tonumber(CoH.RescueConfig.FinishGrace)) or 0.5
+	local now = os.clock()
 
-	for _, player in ipairs(Players:GetPlayers()) do
-		if player ~= LocalPlayer and IsChaser(player) then
-			local enemyChar = player.Character
-			if IsAliveCharacter(enemyChar) then
-				local enemyRoot = GetRootPart(enemyChar)
-				if enemyRoot then
-					local distance = (myRoot.Position - enemyRoot.Position).Magnitude
-					if distance < ClosestChaserDist then
-						ClosestChaserDist = distance
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer and not IsChaser(p) and p.Character and IsDowned(p.Character) then
+			local tRoot = GetRoot(p.Character)
+			if tRoot and (myRoot.Position - tRoot.Position).Magnitude <= math.max(Config.ReviveRange, rescueRange) then
+				if type(Hooks.Revive) == "function" then
+					local ok, handled = pcall(Hooks.Revive, p)
+					if ok and handled then return end
+				end
+				if CoH.RescueEvent and p.Character:GetAttribute("RescueAvailable") == true then
+					if State.reviveActiveUserId ~= p.UserId then
+						State.reviveActiveUserId = p.UserId
+						State.reviveStartedAt = now
+						pcall(function() CoH.RescueEvent:FireServer("Begin", p.UserId) end)
+					elseif (now - State.reviveStartedAt) >= rescueHold then
+						pcall(function() CoH.RescueEvent:FireServer("Finish", p.UserId) end)
+						State.reviveActiveUserId = nil
+						State.reviveStartedAt = now + rescueGrace + 0.5
 					end
-
-					if not amChaser and Config.AutoDodge_Enabled and not IsDodging then
-						if (os.clock() - LastDodgeTime) >= Config.DodgeCooldown and distance <= Config.DodgeRadius then
-							TriggerDodgeKey(false)
-						end
+					return
+				end
+				for _, desc in ipairs(p.Character:GetDescendants()) do
+					if desc:IsA("ProximityPrompt") or desc:IsA("ClickDetector") then
+						FirePromptOrClick(desc)
 					end
 				end
 			end
@@ -327,770 +952,1322 @@ local function CheckAutoDodge()
 	end
 end
 
--- [ 4. SPEED HANDLING ] --
-local function UpdateSpeed(forceRestore)
-	local myChar = LocalPlayer.Character
-	local humanoid = myChar and myChar:FindFirstChildOfClass("Humanoid")
-	if not humanoid then return end
+local function StepAutoClone()
+	if not Config.AutoClone_Enabled then return end
+	local now = os.clock()
+	if (now - State.LastCloneTime) < 6 then return end
 
-	if not Unloaded and Config.SpeedBoost_Enabled and not forceRestore then
-		if SavedNormalSpeed == nil and humanoid.WalkSpeed ~= Config.BoostSpeed and humanoid.WalkSpeed > 0 then
-			SavedNormalSpeed = humanoid.WalkSpeed
+	if type(Hooks.Clone) == "function" then
+		local ok, handled = pcall(Hooks.Clone)
+		if ok and handled then State.LastCloneTime = now; return end
+	end
+
+	local char = LocalPlayer.Character
+	local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+	for _, container in ipairs({ char, bp }) do
+		if container then
+			for _, item in ipairs(container:GetChildren()) do
+				if item:IsA("Tool") and string.find(string.lower(item.Name), "clone", 1, true) then
+					State.LastCloneTime = now
+					if item.Parent == bp and char then
+						local hum = char:FindFirstChildOfClass("Humanoid")
+						if hum then pcall(function() hum:EquipTool(item) end) end
+					end
+					pcall(function() item:Activate() end)
+					return
+				end
+			end
 		end
-		if humanoid.WalkSpeed ~= Config.BoostSpeed then
-			humanoid.WalkSpeed = Config.BoostSpeed
-		end
-	elseif SavedNormalSpeed ~= nil then
-		local restoreTo = SavedNormalSpeed > 0 and SavedNormalSpeed or Config.FallbackNormalSpeed
-		if humanoid.WalkSpeed ~= restoreTo then
-			humanoid.WalkSpeed = restoreTo
-		end
-		SavedNormalSpeed = nil
 	end
 end
 
--- [ 5. JAZZHUB UI (SCREENSHOT PURPLE/DARK THEME) ] --
-local StatusLabel
-local SubStatusLabel
+local function IsPositionNearChaser(pos, radius)
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer and IsChaser(p) then
+			local r = GetRoot(p.Character)
+			if r and (r.Position - pos).Magnitude <= radius then return true end
+		end
+	end
+	return false
+end
 
-local function RefreshStatusLabel(fps)
-	if not StatusLabel or Unloaded then return end
+local function StepAutoGems()
+	if not Config.AutoGems_Enabled or IsChaser(LocalPlayer) then return end
+	if State.ActiveController == "Fly" or State.ActiveController == "Melee" then return end
+
+	RefreshWorldCache(false)
+	local myRoot = GetRoot(LocalPlayer.Character)
+	if not myRoot then return end
+
+	local bestGem, bestScore = nil, math.huge
+	for i = #Cache.Gems, 1, -1 do
+		local g = Cache.Gems[i]
+		if not g or not g.Parent then
+			table.remove(Cache.Gems, i)
+		else
+			local dist = (myRoot.Position - g.Position).Magnitude
+			if dist <= Config.GemRange then
+				local nearChaser = Config.GemSkipDanger and IsPositionNearChaser(g.Position, Config.DodgeRadius + 6)
+				local score = dist + (nearChaser and 500 or 0)
+				if score < bestScore then bestScore = score; bestGem = g end
+			end
+		end
+	end
+
+	if bestGem and (not Config.GemSkipDanger or bestScore < 500) then
+		RequestFlight("Gems", bestGem.Position + Vector3.new(0, 2.5, 0), 4, nil, nil)
+	end
+end
+
+local function StepAutoCross()
+	if not Config.AutoCross_Enabled or IsChaser(LocalPlayer) then return end
+	if State.ActiveController == "Fly" or State.ActiveController == "Melee" or State.ActiveController == "Gems" then return end
+
+	local finishPart = FindFinishLine()
+	local targetPos = State.CustomFinishPos or (finishPart and (finishPart.Position + Vector3.new(0, 6, 0)))
+	if finishPart and not finishPart.Parent then pcall(function() finishPart:Destroy() end) end
+	if not targetPos then return end
+
+	local myRoot = GetRoot(LocalPlayer.Character)
+	if myRoot and (myRoot.Position - targetPos).Magnitude > 14 then
+		RequestFlight("Cross", targetPos, 5, "Auto-Crossed to safe/finish zone.", nil)
+	end
+end
+
+local function StepRunnerFarm(now, dt)
+	if not Config.AutoRunnerFarm_Enabled or IsChaser(LocalPlayer) then return end
+	if LocalPlayer:GetAttribute("InMatch") ~= true or tostring(LocalPlayer:GetAttribute("RunState") or "") ~= "Active" then return end
+	if State.ActiveController == "Fly" or State.ActiveController == "Dodge" or State.IsDodging then return end
+
+	local char = LocalPlayer.Character
+	local root = GetRoot(char)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not root or not hum or hum.Health <= 0 or hum.PlatformStand or hum.Sit then return end
+
+	RefreshPing(now)
+	RefreshCatchers(now)
+	local threats = UpdateThreats(now, root.Position)
+
+	local goal = ChooseSafeGoal(root.Position)
+	if not goal then
+		hum:Move(Vector3.zero, false)
+		return
+	end
+
+	local dir = ChooseRunnerDirection(root.Position, goal, threats)
+	local edgeDir, edgeRisk = ChooseEdgeDirection(root.Position, dir, goal)
+	if edgeRisk and edgeDir.Magnitude > 0.05 then
+		dir = edgeDir
+	end
+
+	if Config.SmoothMovement and State.runnerPath.Magnitude > 0.05 and not edgeRisk then
+		local alpha = math.clamp(Config.TurnRate * math.clamp(dt or (1 / 60), 0.001, 0.1), 0, 1)
+		local blended = flat(State.runnerPath:Lerp(dir, alpha))
+		if blended.Magnitude > 0.05 then dir = blended.Unit end
+	end
+
+	State.runnerPath = dir
+	hum.AutoRotate = true
+	hum:Move(dir, false)
+end
+
+local function StepPopupAndJoinCleaner()
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if not pg or not getconnections then return end
+
+	for _, gui in ipairs(pg:GetDescendants()) do
+		if gui:IsA("TextButton") or gui:IsA("ImageButton") then
+			local labelText = gui:IsA("TextButton") and string.lower(gui.Text) or string.lower(gui.Name)
+			local nameLower = string.lower(gui.Name)
+
+			if Config.ClosePopups_Enabled then
+				if nameLower == "close" or nameLower == "x" or string.find(labelText, "close", 1, true) or string.find(labelText, "claim", 1, true) then
+					pcall(function()
+						for _, conn in ipairs(getconnections(gui.MouseButton1Click)) do conn:Fire() end
+					end)
+				end
+			end
+
+			if Config.AutoJoin_Enabled then
+				if string.find(labelText, "play", 1, true) or string.find(labelText, "runner", 1, true) or string.find(labelText, "deploy", 1, true) then
+					pcall(function()
+						for _, conn in ipairs(getconnections(gui.MouseButton1Click)) do conn:Fire() end
+					end)
+				end
+			end
+		end
+	end
+end
+
+local function StepLobbyAutomation(now)
+	if LocalPlayer:GetAttribute("InMatch") == true then return end
+
+	if Config.AutoSpinWheel_Enabled and CoH.SpinWheelEvent then
+		if (now - State.wheelLastStateAt) >= 2.0 then
+			State.wheelLastStateAt = now
+			pcall(function() CoH.SpinWheelEvent:FireServer("State") end)
+		end
+		if not State.wheelSpinning and now >= State.wheelNextAttemptAt and State.wheelCredits >= math.max(1, Config.WheelMinimumCredits) then
+			State.wheelSpinning = true
+			State.wheelNextAttemptAt = now + math.clamp(Config.WheelSpinInterval, 5.5, 30)
+			State.wheelSpinCount += 1
+			pcall(function() CoH.SpinWheelEvent:FireServer("Spin") end)
+			task.delay(0.85, function()
+				State.wheelSpinning = false
+				pcall(function() CoH.SpinWheelEvent:FireServer("State") end)
+			end)
+		end
+	end
+
+	if Config.AutoClaimJourney_Enabled and CoH.JourneyEvent and CoH.JourneyConfig and State.journeyLoaded and not State.journeyClaimInFlight then
+		if (now - State.journeyLastClaimAt) >= Config.JourneyClaimInterval then
+			local seasonId = State.journeySeasonId or CoH.JourneyConfig.SeasonId
+			if type(seasonId) == "string" and seasonId ~= "" then
+				State.journeyClaimInFlight = true
+				State.journeyLastClaimAt = now
+				pcall(function() CoH.JourneyEvent:FireServer("ClaimAll", nil, seasonId) end)
+				task.delay(1.25, function()
+					State.journeyClaimInFlight = false
+					pcall(function() CoH.JourneyEvent:FireServer("Get") end)
+				end)
+			end
+		end
+	end
+
+	if Config.AutoMapVote_Enabled and CoH.MapVoteEvent and CoH.MapVoteState and CoH.MapVoteState:IsA("StringValue") then
+		if LocalPlayer:GetAttribute("AFK") ~= true and (now - State.mapVoteLastActionAt) >= 1.0 then
+			local ok, decoded = pcall(function() return HttpService:JSONDecode(CoH.MapVoteState.Value) end)
+			if ok and type(decoded) == "table" and decoded.phase == "Voting" and decoded.token ~= nil then
+				local idx = table.find(MAP_VOTE_SLOT_IDS, Config.MapVoteSlot) or 1
+				local option = type(decoded.options) == "table" and decoded.options[idx]
+				local optionId = type(option) == "table" and (option.id or option.Id or option.key or option.Key) or nil
+				if optionId ~= nil then
+					State.mapVoteLastActionAt = now
+					pcall(function() CoH.MapVoteEvent:FireServer("Vote", optionId, decoded.token) end)
+				end
+			end
+		end
+	end
+
+	if Config.DisableBuiltinAFK_Enabled and CoH.PlayerPreferences and (now - State.afkLastRequestAt) >= 2.0 then
+		State.afkLastRequestAt = now
+		pcall(function() CoH.PlayerPreferences:FireServer("SetAFK", false) end)
+	end
+end
+
+local function EquipMeleeTool()
+	local char = LocalPlayer.Character
+	if not char then return nil end
+	local tool = char:FindFirstChildOfClass("Tool")
+	if tool then return tool end
+
+	local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+	if not bp then return nil end
+	for _, t in ipairs(bp:GetChildren()) do
+		if t:IsA("Tool") then
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if hum then pcall(function() hum:EquipTool(t) end); return t end
+		end
+	end
+	return nil
+end
+
+local function PerformCatchOrMelee(targetPlayer)
+	local now = os.clock()
+	if (now - State.LastMeleeTime) < Config.MeleeCooldown then return end
+	State.LastMeleeTime = now
+
+	if type(Hooks.Catch) == "function" then
+		local ok, handled = pcall(Hooks.Catch, targetPlayer)
+		if ok and handled then return end
+	end
+
+	if CoH.MeleeEvent then
+		State.meleeId += 1
+		pcall(function() CoH.MeleeEvent:FireServer(State.meleeId) end)
+	end
+
+	local tool = EquipMeleeTool()
+	if tool then pcall(function() tool:Activate() end) end
+
+	if Config.UseMouseClickMelee and VirtualInputManager then
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(640, 360)
+		local cx, cy = math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
+			task.wait(0.03)
+			VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
+		end)
+	end
+end
+
+local function GetNextRunnerTarget()
+	local myRoot = GetRoot(LocalPlayer.Character)
+	if not myRoot then return nil end
+	local best, bestScore = nil, math.huge
+	local chaseSpeed = math.max(GetCoHBaseSpeed("Catcher"), 1)
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer and not IsChaser(p) and IsAlive(p.Character) then
+			local r = GetRoot(p.Character)
+			if r then
+				local vel = flat(r.AssemblyLinearVelocity)
+				local pred = r.Position + vel * Config.CatcherPrediction
+				local dist = (myRoot.Position - r.Position).Magnitude
+				local predDist = (pred - myRoot.Position).Magnitude
+				local score = predDist + math.min((predDist / chaseSpeed) * 10, 30) + dist * 0.05
+				if Config.SmartPriority and vel.Magnitude >= 4 then score -= 6 end
+				if score < bestScore then bestScore = score; best = p end
+			end
+		end
+	end
+	return best
+end
+
+local function StepAutoMelee()
+	local chaseActive = Config.AutoCatcherChase_Enabled and IsChaser(LocalPlayer)
+	if not Config.AutoMelee_Enabled and not chaseActive then
+		if State.IsAutoMeleeRunning then
+			State.IsAutoMeleeRunning = false
+			ReleaseController("Melee")
+		end
+		return
+	end
+
+	local target = GetNextRunnerTarget()
+	if not target then return end
+	State.catcherTarget = target
+
+	local myRoot = GetRoot(LocalPlayer.Character)
+	local tRoot = GetRoot(target.Character)
+	if not myRoot or not tRoot then return end
+
+	local now = os.clock()
+	local vel = flat(tRoot.AssemblyLinearVelocity)
+	local pred = tRoot.Position + vel * Config.CatcherPrediction
+	local dist = (myRoot.Position - tRoot.Position).Magnitude
+
+	if Config.AutoTackle_Enabled and CoH.TacklePrediction and dist <= Config.TackleRange and (now - State.LastTackleTime) >= Config.TackleCooldown then
+		local char = LocalPlayer.Character
+		if not (char and char:GetAttribute("TackleActive") == true) then
+			State.LastTackleTime = now
+			pcall(CoH.TacklePrediction.request)
+		end
+	end
+
+	if chaseActive then
+		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		local dir = flat(pred - myRoot.Position)
+		if hum and dir.Magnitude > 0.05 then
+			dir = dir.Unit
+			if Config.SmoothTurn and State.catcherPath.Magnitude > 0.05 then
+				local alpha = math.clamp(1 - math.exp(-math.max(Config.TurnRateCatcher, 1) * 0.05), 0, 1)
+				local blended = State.catcherPath:Lerp(dir, alpha)
+				if blended.Magnitude > 0.05 then dir = blended.Unit end
+			end
+			State.catcherPath = dir
+			hum.AutoRotate = true
+			hum:Move(dir, false)
+		end
+	end
+
+	if Config.AutoMelee_Enabled then
+		State.IsAutoMeleeRunning = true
+		if dist > Config.MeleeReach * 1.4 then
+			RequestFlight("Melee", pred, Config.MeleeReach * 0.85, nil, target)
+		else
+			myRoot.CFrame = CFrame.lookAt(myRoot.Position, tRoot.Position)
+			PerformCatchOrMelee(target)
+		end
+	end
+end
+
+local function ClearESPForPlayer(player)
+	local hl = ESPObjects[player]
+	if hl then pcall(function() hl:Destroy() end); ESPObjects[player] = nil end
+end
+
+local function ClearESP()
+	for p in pairs(ESPObjects) do ClearESPForPlayer(p) end
+	for _, child in ipairs(ESPFolder:GetChildren()) do pcall(function() child:Destroy() end) end
+end
+
+local function ApplyESP(player)
+	if State.Unloaded or player == LocalPlayer then return end
+	local char = player.Character
+	if not char or not char.Parent or (not IsAlive(char) and not IsDowned(char)) then
+		ClearESPForPlayer(player); return
+	end
+	if not Config.ESP_Enabled then ClearESPForPlayer(player); return end
+
+	local hl = ESPObjects[player]
+	if not hl or not hl.Parent then
+		hl = Instance.new("Highlight")
+		hl.Name = "JH_" .. tostring(player.UserId)
+		hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+		hl.FillTransparency = 0.45
+		hl.OutlineTransparency = 0
+		hl.Parent = ESPFolder
+		ESPObjects[player] = hl
+	end
+	if hl.Adornee ~= char then hl.Adornee = char end
+	local chaser = IsChaser(player)
+	hl.FillColor = chaser and Color3.fromRGB(239, 68, 68) or (IsDowned(char) and Color3.fromRGB(245, 158, 11) or Color3.fromRGB(34, 197, 94))
+	hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+end
+
+local function UpdateESP()
+	if State.Unloaded then return end
+	if not Config.ESP_Enabled then ClearESP(); return end
+	for p in pairs(ESPObjects) do
+		if not p.Parent or not p.Character or not p.Character.Parent then ClearESPForPlayer(p) end
+	end
+	for _, p in ipairs(Players:GetPlayers()) do ApplyESP(p) end
+end
+
+local function GetEvadeVector(char, root, threatPos)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum and hum.MoveDirection.Magnitude > 0.15 then return hum.MoveDirection.Unit end
+	if threatPos and root then
+		local away = Vector3.new(root.Position.X - threatPos.X, 0, root.Position.Z - threatPos.Z)
+		if away.Magnitude > 0.05 then return away.Unit end
+	end
+	return root and root.CFrame.LookVector or Vector3.new(0, 0, -1)
+end
+
+local function ApplyImpulse(root, dir)
+	if not root then return end
+	pcall(function()
+		local v = root.AssemblyLinearVelocity
+		root.AssemblyLinearVelocity = Vector3.new(dir.X * Config.DodgeImpulsePower, math.max(v.Y, 16), dir.Z * Config.DodgeImpulsePower)
+	end)
+end
+
+local function ApplySafeCFrame(root, dir)
+	if not root then return end
+	pcall(function()
+		local dist = Config.DodgeDashDistance
+		local params = RaycastParams.new()
+		params.FilterDescendantsInstances = { root.Parent }
+		params.FilterType = Enum.RaycastFilterType.Exclude
+		local hit = workspace:Raycast(root.Position, dir * dist, params)
+		local dest = hit and (hit.Position - dir * 2.5) or (root.Position + dir * dist)
+		root.CFrame = CFrame.lookAt(dest, dest + dir)
+	end)
+end
+
+local function TriggerDodge(ignoreCooldown, threatPos)
+	if State.Unloaded or State.IsDodging then return end
+	local now = os.clock()
+	if not ignoreCooldown and (now - State.LastDodgeTime) < Config.DodgeCooldown then return end
+	if not ClaimController("Dodge") then return end
+
+	State.IsDodging = true
+	State.LastDodgeTime = now
+
+	task.spawn(function()
+		local char = LocalPlayer.Character
+		local root = GetRoot(char)
+		local dir = GetEvadeVector(char, root, threatPos)
+
+		if type(Hooks.Dodge) == "function" then
+			local ok, handled = pcall(Hooks.Dodge, dir, threatPos)
+			if ok and handled then
+				task.wait(0.14)
+				State.IsDodging = false
+				ReleaseController("Dodge")
+				return
+			end
+		end
+
+		if CoH.BoostInput and type(CoH.BoostInput.available) == "function" and type(CoH.BoostInput.request) == "function" then
+			local okAv, av = pcall(CoH.BoostInput.available, LocalPlayer)
+			if okAv and av == true then
+				pcall(CoH.BoostInput.request, nil)
+			end
+		end
+
+		local m = Config.DodgeMethod
+		if m == "Key" and VirtualInputManager then
+			pcall(function()
+				VirtualInputManager:SendKeyEvent(true, Config.DodgeKey, false, game)
+				task.wait(0.05)
+				VirtualInputManager:SendKeyEvent(false, Config.DodgeKey, false, game)
+			end)
+		elseif m == "CFrame" then
+			ApplySafeCFrame(root, dir)
+		elseif m == "Hybrid" then
+			if VirtualInputManager then
+				pcall(function()
+					VirtualInputManager:SendKeyEvent(true, Config.DodgeKey, false, game)
+					task.wait(0.04)
+					VirtualInputManager:SendKeyEvent(false, Config.DodgeKey, false, game)
+				end)
+			end
+			ApplyImpulse(root, dir)
+		else
+			ApplyImpulse(root, dir)
+		end
+
+		task.wait(0.16)
+		State.IsDodging = false
+		ReleaseController("Dodge")
+	end)
+end
+
+local function CheckDodge()
+	State.ClosestChaserDist = math.huge
+	if State.Unloaded or IsChaser(LocalPlayer) then return end
+	local char = LocalPlayer.Character
+	local root = GetRoot(char)
+	if not IsAlive(char) or not root then return end
+
+	local nearestPos = nil
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer and IsChaser(p) and IsAlive(p.Character) then
+			local eRoot = GetRoot(p.Character)
+			if eRoot then
+				local d = (root.Position - eRoot.Position).Magnitude
+				if d < State.ClosestChaserDist then State.ClosestChaserDist = d; nearestPos = eRoot.Position end
+			end
+		end
+	end
+
+	if Config.AutoDodge_Enabled and nearestPos and State.ClosestChaserDist <= Config.DodgeRadius then
+		TriggerDodge(false, nearestPos)
+	end
+end
+
+local function UpdateSpeed(restore)
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	local moveState = char and char:GetAttribute("MovementState")
+	if moveState == "Dashing" or moveState == "Boosting" then return end
+
+	if not State.Unloaded and Config.SpeedBoost_Enabled and not restore then
+		if State.SavedWalkSpeed == nil and hum.WalkSpeed > 0 and hum.WalkSpeed ~= Config.BoostSpeed then
+			State.SavedWalkSpeed = hum.WalkSpeed
+		end
+		local native = char and tonumber(char:GetAttribute("MovementSpeed"))
+		local targetSpeed = (native and native > 0) and math.max(native, Config.BoostSpeed) or Config.BoostSpeed
+		if hum.WalkSpeed ~= targetSpeed then hum.WalkSpeed = targetSpeed end
+	elseif State.SavedWalkSpeed ~= nil then
+		local native = char and tonumber(char:GetAttribute("MovementSpeed"))
+		local targetSpeed = (native and native > 0) and native or (State.SavedWalkSpeed > 0 and State.SavedWalkSpeed or Config.FallbackNormalSpeed)
+		if hum.WalkSpeed ~= targetSpeed then hum.WalkSpeed = targetSpeed end
+		if restore then State.SavedWalkSpeed = nil end
+	end
+end
+
+-- Custom JazzHub UI (Amethyst / Obsidian)
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "JazzHub_Custom_Gui"
+ScreenGui.Enabled = true
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.DisplayOrder = 2147483647
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.Parent = GuiParent
+
+local function EnsureGuiAttached()
+	if State.Unloaded or not ScreenGui then return end
+	if not ScreenGui.Parent or not ScreenGui.Parent.Parent then
+		local p = GetGuiParent()
+		if p then
+			GuiParent = p
+			ScreenGui.Parent = p
+			ESPFolder.Parent = p
+		end
+	end
+	ScreenGui.Enabled = true
+end
+
+local function RefreshStatus(fps)
+	if State.Unloaded or not StatusLabel then return end
+	if type(fps) == "number" then State.LastFPS = fps end
 	local role = IsChaser(LocalPlayer) and "Chaser" or "Runner"
-	local distText = (ClosestChaserDist < math.huge and Config.Alerts_Enabled) and string.format("%.0f st", ClosestChaserDist) or "--"
-	local speedText = Config.SpeedBoost_Enabled and tostring(Config.BoostSpeed) or "Norm"
-
-	local currentFps = fps
-	if not currentFps then
-		currentFps = tonumber(string.match(StatusLabel.Text, "(%d+)%s*FPS")) or 0
-	end
-
-	StatusLabel.Text = string.format("%s  |  Dist: %s  |  Spd: %s  |  %d FPS", role, distText, speedText, currentFps)
-	if SubStatusLabel then
-		local dodgeState = Config.AutoDodge_Enabled and "Auto-Dodge ON" or "Auto-Dodge OFF"
-		local espState = Config.ESP_Enabled and "ESP ON" or "ESP OFF"
-		SubStatusLabel.Text = string.format("Status: %s  •  %s  •  Key: %s", dodgeState, espState, Config.DodgeKey.Name)
+	local dist = (State.ClosestChaserDist < math.huge and Config.Alerts_Enabled) and string.format("%.0f st", State.ClosestChaserDist) or "--"
+	local spd = Config.SpeedBoost_Enabled and tostring(Config.BoostSpeed) or "Norm"
+	StatusLabel.Text = string.format("%s  •  %s  •  %s  •  %d FPS", role, dist, spd, State.LastFPS)
+	if SubStatusLabel and not State.IsFlyingToFinish and not State.IsAutoMeleeRunning then
+		SubStatusLabel.Text = string.format("Ctrl: %s  |  Farm: %s  |  Dodge: %s  |  Melee: %s",
+			State.ActiveController,
+			Config.AutoRunnerFarm_Enabled and "ON" or "OFF",
+			Config.AutoDodge_Enabled and "ON" or "OFF",
+			Config.AutoMelee_Enabled and "ON" or "OFF"
+		)
 	end
 end
 
-local function SetDodgeKeybind(keyCode)
-	if typeof(keyCode) ~= "EnumItem" or keyCode.EnumType ~= Enum.KeyCode then return end
-	Config.DodgeKey = keyCode
-	AwaitingDodgeKeybind = false
-	for _, lbl in ipairs(KeybindLabels) do
-		if lbl and lbl.Parent then
-			lbl.Text = keyCode.Name
-		end
-	end
-	RefreshStatusLabel()
-end
-
-local function SetToggleState(id, state)
-	if id == "Dodge" then
-		Config.AutoDodge_Enabled = state
-	elseif id == "ESP" then
-		Config.ESP_Enabled = state
-		UpdateESP()
-	elseif id == "Speed" then
-		Config.SpeedBoost_Enabled = state
-		UpdateSpeed(false)
-	elseif id == "Alerts" then
-		Config.Alerts_Enabled = state
-	elseif id == "TouchHUD" then
-		Config.TouchHUD_Enabled = state
-	end
-
-	RefreshStatusLabel()
-	for _, setter in ipairs(ToggleSetters[id] or {}) do
-		pcall(setter, state)
-	end
-end
-
-local function RegisterToggleSetter(id, fn)
+local function RegisterSetter(id, fn)
 	ToggleSetters[id] = ToggleSetters[id] or {}
 	table.insert(ToggleSetters[id], fn)
 end
 
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "JazzHub_HV_Gui"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.IgnoreGuiInset = true
-ScreenGui.DisplayOrder = 999
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = GuiParent
+local QuickHUD
 
-local function ClampPositionToViewport(frame, pos)
-	local cam = workspace.CurrentCamera
-	if not cam then return pos end
-	local vp = cam.ViewportSize
-	local scale = 1
-	local uiScale = frame:FindFirstChildOfClass("UIScale")
-	if uiScale then scale = uiScale.Scale end
-
-	local w = frame.AbsoluteSize.X * scale
-	local h = frame.AbsoluteSize.Y * scale
-	if w == 0 or h == 0 then return pos end
-
-	local absX = pos.X.Scale * vp.X + pos.X.Offset
-	local absY = pos.Y.Scale * vp.Y + pos.Y.Offset
-	local maxX = math.max(0, vp.X - w)
-	local maxY = math.max(0, vp.Y - h)
-
-	return UDim2.new(0, math.clamp(absX, 0, maxX), 0, math.clamp(absY, 0, maxY))
+local function SetToggle(id, enabled)
+	enabled = not not enabled
+	if id == "Dodge" then Config.AutoDodge_Enabled = enabled
+	elseif id == "AvoidCatchers" then Config.AvoidCatchers = enabled
+	elseif id == "SmoothMovement" then Config.SmoothMovement = enabled
+	elseif id == "AutoRunnerFarm" then Config.AutoRunnerFarm_Enabled = enabled
+	elseif id == "AutoCatcherChase" then Config.AutoCatcherChase_Enabled = enabled
+	elseif id == "SmoothTurn" then Config.SmoothTurn = enabled
+	elseif id == "SmartPriority" then Config.SmartPriority = enabled
+	elseif id == "AutoMelee" then Config.AutoMelee_Enabled = enabled
+	elseif id == "UseMouseClickMelee" then Config.UseMouseClickMelee = enabled
+	elseif id == "AutoTackle" then Config.AutoTackle_Enabled = enabled
+	elseif id == "AutoRevive" then Config.AutoRevive_Enabled = enabled
+	elseif id == "AutoClone" then Config.AutoClone_Enabled = enabled
+	elseif id == "AutoGems" then Config.AutoGems_Enabled = enabled
+	elseif id == "GemSkipDanger" then Config.GemSkipDanger = enabled
+	elseif id == "AutoCross" then Config.AutoCross_Enabled = enabled
+	elseif id == "AutoJoin" then Config.AutoJoin_Enabled = enabled
+	elseif id == "ClosePopups" then Config.ClosePopups_Enabled = enabled
+	elseif id == "AutoSpinWheel" then Config.AutoSpinWheel_Enabled = enabled
+	elseif id == "AutoClaimJourney" then Config.AutoClaimJourney_Enabled = enabled
+	elseif id == "AutoMapVote" then Config.AutoMapVote_Enabled = enabled
+	elseif id == "AntiAFK" then Config.AntiAFK_Enabled = enabled
+	elseif id == "DisableBuiltinAFK" then Config.DisableBuiltinAFK_Enabled = enabled
+	elseif id == "ESP" then Config.ESP_Enabled = enabled; UpdateESP()
+	elseif id == "Speed" then Config.SpeedBoost_Enabled = enabled; UpdateSpeed(not enabled)
+	elseif id == "ForceSpeedLoop" then Config.ForceSpeedLoop = enabled
+	elseif id == "Alerts" then Config.Alerts_Enabled = enabled
+	elseif id == "TouchHUD" then Config.TouchHUD_Enabled = enabled; if QuickHUD then QuickHUD.Visible = enabled end
+	end
+	RefreshStatus()
+	for _, fn in ipairs(ToggleSetters[id] or {}) do pcall(fn, enabled) end
 end
 
 local function MakeDraggable(frame, handle)
-	local dragging = false
-	local dragStart, startPos, activeInput
-	TrackConn(handle.InputBegan:Connect(function(input)
+	local dragging, startInput, startPos, dragStart
+	Track(handle.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			activeInput = input
-			dragStart = input.Position
-			startPos = frame.Position
+			dragging = true; startInput = input; dragStart = input.Position; startPos = frame.Position
 		end
 	end))
-	TrackConn(UserInputService.InputChanged:Connect(function(input)
-		if not dragging or input ~= activeInput then return end
+	Track(UserInputService.InputChanged:Connect(function(input)
+		if not dragging or input ~= startInput then return end
 		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
 			local delta = input.Position - dragStart
-			local nextPos = UDim2.new(
-				startPos.X.Scale, startPos.X.Offset + delta.X,
-				startPos.Y.Scale, startPos.Y.Offset + delta.Y
-			)
-			frame.Position = ClampPositionToViewport(frame, nextPos)
+			frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
 		end
 	end))
-	TrackConn(UserInputService.InputEnded:Connect(function(input)
-		if input == activeInput then
-			dragging = false
-			activeInput = nil
-		end
+	Track(UserInputService.InputEnded:Connect(function(input)
+		if input == startInput then dragging = false; startInput = nil end
 	end))
 end
 
--- Top-left pill like "Jazz hub [RShift]" in screenshot
 local ReopenBtn = Instance.new("TextButton")
-ReopenBtn.Size = UDim2.new(0, 148, 0, 32)
-ReopenBtn.Position = UDim2.new(0, 56, 0, 56)
-ReopenBtn.BackgroundColor3 = Theme.BgDark
-ReopenBtn.TextColor3 = Theme.TextMain
-ReopenBtn.Font = Enum.Font.GothamBold
+ReopenBtn.Name = "ReopenBtn"
+ReopenBtn.Size = UDim2.new(0, 148, 0, 34)
+ReopenBtn.Position = UDim2.new(0, 16, 0, 64)
+ReopenBtn.BackgroundColor3 = Theme.Bg
+ReopenBtn.TextColor3 = Theme.AccentBright
+ReopenBtn.Font = Enum.Font.GothamBlack
 ReopenBtn.TextSize = 11
-ReopenBtn.Text = "Jazz hub [RShift]"
+ReopenBtn.Text = "JAZZ HUB  [RShift]"
 ReopenBtn.Visible = false
 ReopenBtn.Parent = ScreenGui
-Instance.new("UICorner", ReopenBtn).CornerRadius = UDim.new(0, 6)
+Instance.new("UICorner", ReopenBtn).CornerRadius = UDim.new(0, 8)
 local reopenStroke = Instance.new("UIStroke", ReopenBtn)
 reopenStroke.Color = Theme.Accent
-reopenStroke.Thickness = 1.2
 MakeDraggable(ReopenBtn, ReopenBtn)
 
--- Mobile Touch Quick-HUD
-local QuickHUD = Instance.new("Frame")
-QuickHUD.Size = UDim2.new(0, 288, 0, 40)
-QuickHUD.Position = UDim2.new(0.5, -144, 1, -88)
-QuickHUD.BackgroundColor3 = Theme.BgDark
+QuickHUD = Instance.new("Frame")
+QuickHUD.Name = "QuickHUD"
+QuickHUD.Size = UDim2.new(0, 304, 0, 42)
+QuickHUD.Position = UDim2.new(0.5, -152, 1, -88)
+QuickHUD.BackgroundColor3 = Theme.Bg
 QuickHUD.Visible = Config.TouchHUD_Enabled
 QuickHUD.Parent = ScreenGui
-Instance.new("UICorner", QuickHUD).CornerRadius = UDim.new(0, 8)
-local qStroke = Instance.new("UIStroke", QuickHUD)
-qStroke.Color = Theme.Stroke
+Instance.new("UICorner", QuickHUD).CornerRadius = UDim.new(0, 10)
+Instance.new("UIStroke", QuickHUD).Color = Theme.Stroke
 MakeDraggable(QuickHUD, QuickHUD)
 
-local qLayout = Instance.new("UIListLayout", QuickHUD)
-qLayout.FillDirection = Enum.FillDirection.Horizontal
-qLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
-qLayout.VerticalAlignment = Enum.VerticalAlignment.Center
-qLayout.Padding = UDim.new(0, 6)
+local qList = Instance.new("UIListLayout", QuickHUD)
+qList.FillDirection = Enum.FillDirection.Horizontal
+qList.HorizontalAlignment = Enum.HorizontalAlignment.Center
+qList.VerticalAlignment = Enum.VerticalAlignment.Center
+qList.Padding = UDim.new(0, 6)
 
-local function MakeQuickBtn(text, id, initial, onClick, isAction)
+local function AddQuickBtn(label, id, initState, cb, isAccent)
 	local b = Instance.new("TextButton")
-	b.Size = UDim2.new(0, 64, 0, 28)
+	b.Size = UDim2.new(0, 68, 0, 28)
 	b.Font = Enum.Font.GothamBold
 	b.TextSize = 10
-	b.Text = text
+	b.Text = label
+	b.TextColor3 = Color3.fromRGB(255, 255, 255)
 	b.Parent = QuickHUD
 	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-
 	local function Paint(active)
-		if isAction then
-			b.BackgroundColor3 = Theme.Accent
-		else
-			b.BackgroundColor3 = active and Theme.ToggleOn or Theme.ToggleOff
-		end
-		b.TextColor3 = Color3.fromRGB(255, 255, 255)
+		b.BackgroundColor3 = isAccent and Theme.Accent or (active and Theme.On or Theme.Off)
 	end
-	Paint(initial)
-	if id then RegisterToggleSetter(id, Paint) end
-	TrackConn(b.MouseButton1Click:Connect(onClick))
-	return b
+	Paint(initState)
+	if id then RegisterSetter(id, Paint) end
+	Track(b.MouseButton1Click:Connect(cb))
 end
 
-MakeQuickBtn("Dodge", "Dodge", Config.AutoDodge_Enabled, function()
-	SetToggleState("Dodge", not Config.AutoDodge_Enabled)
-end, false)
-MakeQuickBtn("Speed", "Speed", Config.SpeedBoost_Enabled, function()
-	SetToggleState("Speed", not Config.SpeedBoost_Enabled)
-end, false)
-MakeQuickBtn("ESP", "ESP", Config.ESP_Enabled, function()
-	SetToggleState("ESP", not Config.ESP_Enabled)
-end, false)
-MakeQuickBtn("Dash!", nil, false, function()
-	TriggerDodgeKey(true)
-end, true)
+AddQuickBtn("Dodge", "Dodge", Config.AutoDodge_Enabled, function() SetToggle("Dodge", not Config.AutoDodge_Enabled) end, false)
+AddQuickBtn("Melee", "AutoMelee", Config.AutoMelee_Enabled, function() SetToggle("AutoMelee", not Config.AutoMelee_Enabled) end, false)
+AddQuickBtn("Farm", "AutoRunnerFarm", Config.AutoRunnerFarm_Enabled, function() SetToggle("AutoRunnerFarm", not Config.AutoRunnerFarm_Enabled) end, false)
+AddQuickBtn("Dash!", nil, false, function() TriggerDodge(true, nil) end, true)
 
--- Main Window (Matches screenshot proportions & purple/dark look)
-local MainFrame = Instance.new("Frame")
-MainFrame.Size = UDim2.new(0, 680, 0, 410)
-MainFrame.Position = UDim2.new(0.5, -340, 0.5, -205)
-MainFrame.BackgroundColor3 = Theme.BgDark
-MainFrame.BorderSizePixel = 0
-MainFrame.Active = true
-MainFrame.Parent = ScreenGui
-Instance.new("UICorner", MainFrame).CornerRadius = UDim.new(0, 10)
-local mainStroke = Instance.new("UIStroke", MainFrame)
-mainStroke.Color = Theme.Stroke
-mainStroke.Thickness = 1.2
+local Window = Instance.new("Frame")
+Window.Name = "Window"
+Window.Size = UDim2.new(0, 720, 0, 440)
+Window.Position = UDim2.new(0.5, -360, 0.5, -220)
+Window.BackgroundColor3 = Theme.Bg
+Window.BorderSizePixel = 0
+Window.Active = true
+Window.Visible = true
+Window.Parent = ScreenGui
+Instance.new("UICorner", Window).CornerRadius = UDim.new(0, 12)
+local winStroke = Instance.new("UIStroke", Window)
+winStroke.Color = Theme.Stroke
+winStroke.Thickness = 1.4
 
-local MainScale = Instance.new("UIScale", MainFrame)
+local winGrad = Instance.new("UIGradient", Window)
+winGrad.Rotation = 135
+winGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(28, 18, 48)),
+	ColorSequenceKeypoint.new(0.55, Color3.fromRGB(14, 11, 22)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(10, 8, 16)),
+})
+
+local WinScale = Instance.new("UIScale", Window)
 local QuickScale = Instance.new("UIScale", QuickHUD)
 
 local function UpdateScale(force)
 	local cam = workspace.CurrentCamera
 	if not cam then return end
 	local vp = cam.ViewportSize
-	if not force and vp == LastViewportSize then return end
-	LastViewportSize = vp
-
-	local scaleX = (vp.X - 20) / 680
-	local scaleY = (vp.Y - 20) / 410
-	MainScale.Scale = math.clamp(math.min(scaleX, scaleY, 1), 0.5, 1)
-
-	local qScale = math.clamp((vp.X - 20) / 288, 0.72, 1.15)
-	QuickScale.Scale = qScale
+	if vp.X <= 0 or vp.Y <= 0 then return end
+	if not force and vp == State.LastViewport then return end
+	State.LastViewport = vp
+	WinScale.Scale = math.clamp(math.min((vp.X - 24) / 720, (vp.Y - 24) / 440, 1), 0.55, 1)
+	QuickScale.Scale = math.clamp((vp.X - 24) / 304, 0.72, 1.15)
 end
 UpdateScale(true)
-TrackConn(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
-	UpdateScale(true)
-end))
+Track(workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function() UpdateScale(true) end))
 
--- TopBar with purple vertical accent bar + status pill + minimize (-) & close (x)
-local TopBar = Instance.new("Frame")
-TopBar.Size = UDim2.new(1, 0, 0, 46)
-TopBar.BackgroundColor3 = Theme.PanelDark
-TopBar.BorderSizePixel = 0
-TopBar.Parent = MainFrame
-Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 10)
+local Header = Instance.new("Frame")
+Header.Size = UDim2.new(1, 0, 0, 52)
+Header.BackgroundTransparency = 1
+Header.Parent = Window
+MakeDraggable(Window, Header)
 
-local TopCover = Instance.new("Frame")
-TopCover.Size = UDim2.new(1, 0, 0, 12)
-TopCover.Position = UDim2.new(0, 0, 1, -12)
-TopCover.BackgroundColor3 = Theme.PanelDark
-TopCover.BorderSizePixel = 0
-TopCover.Parent = TopBar
+local badge = Instance.new("Frame")
+badge.Size = UDim2.new(0, 32, 0, 32)
+badge.Position = UDim2.new(0, 14, 0.5, -16)
+badge.BackgroundColor3 = Theme.Accent
+badge.Parent = Header
+Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 8)
+local badgeTxt = Instance.new("TextLabel")
+badgeTxt.Size = UDim2.new(1, 0, 1, 0)
+badgeTxt.BackgroundTransparency = 1
+badgeTxt.Text = "JH"
+badgeTxt.TextColor3 = Color3.fromRGB(255, 255, 255)
+badgeTxt.Font = Enum.Font.GothamBlack
+badgeTxt.TextSize = 13
+badgeTxt.Parent = badge
 
-local AccentBar = Instance.new("Frame")
-AccentBar.Size = UDim2.new(0, 4, 0, 22)
-AccentBar.Position = UDim2.new(0, 14, 0.5, -11)
-AccentBar.BackgroundColor3 = Theme.Accent
-AccentBar.BorderSizePixel = 0
-AccentBar.Parent = TopBar
-Instance.new("UICorner", AccentBar).CornerRadius = UDim.new(0, 2)
+local brandTitle = Instance.new("TextLabel")
+brandTitle.Size = UDim2.new(0, 140, 0, 20)
+brandTitle.Position = UDim2.new(0, 54, 0, 9)
+brandTitle.BackgroundTransparency = 1
+brandTitle.Text = "JAZZ HUB"
+brandTitle.TextColor3 = Theme.Text
+brandTitle.Font = Enum.Font.GothamBlack
+brandTitle.TextSize = 15
+brandTitle.TextXAlignment = Enum.TextXAlignment.Left
+brandTitle.Parent = Header
 
-local TitleLabel = Instance.new("TextLabel")
-TitleLabel.Size = UDim2.new(0, 130, 1, 0)
-TitleLabel.Position = UDim2.new(0, 26, 0, 0)
-TitleLabel.BackgroundTransparency = 1
-TitleLabel.Text = "JAZZ HUB"
-TitleLabel.TextColor3 = Theme.TextMain
-TitleLabel.Font = Enum.Font.GothamBold
-TitleLabel.TextSize = 14
-TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
-TitleLabel.Parent = TopBar
+local brandSub = Instance.new("TextLabel")
+brandSub.Size = UDim2.new(0, 150, 0, 14)
+brandSub.Position = UDim2.new(0, 54, 0, 28)
+brandSub.BackgroundTransparency = 1
+brandSub.Text = "discord.gg/Jazzhub"
+brandSub.TextColor3 = Theme.AccentBright
+brandSub.Font = Enum.Font.GothamMedium
+brandSub.TextSize = 10
+brandSub.TextXAlignment = Enum.TextXAlignment.Left
+brandSub.Parent = Header
 
-local StatusPill = Instance.new("Frame")
-StatusPill.Size = UDim2.new(1, -246, 0, 28)
-StatusPill.Position = UDim2.new(0, 152, 0.5, -14)
-StatusPill.BackgroundColor3 = Theme.BgDark
-StatusPill.Parent = TopBar
-Instance.new("UICorner", StatusPill).CornerRadius = UDim.new(0, 6)
-local statusStroke = Instance.new("UIStroke", StatusPill)
-statusStroke.Color = Theme.Stroke
+local pill = Instance.new("Frame")
+pill.Size = UDim2.new(1, -304, 0, 28)
+pill.Position = UDim2.new(0, 206, 0.5, -14)
+pill.BackgroundColor3 = Theme.Surface
+pill.Parent = Header
+Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 7)
+Instance.new("UIStroke", pill).Color = Theme.Stroke
 
 StatusLabel = Instance.new("TextLabel")
-StatusLabel.Size = UDim2.new(1, -16, 1, 0)
-StatusLabel.Position = UDim2.new(0, 8, 0, 0)
+StatusLabel.Size = UDim2.new(1, -12, 1, 0)
+StatusLabel.Position = UDim2.new(0, 6, 0, 0)
 StatusLabel.BackgroundTransparency = 1
-StatusLabel.Text = "Runner  |  Dist: --  |  Spd: Norm  |  0 FPS"
-StatusLabel.TextColor3 = Theme.TextMuted
+StatusLabel.Text = "Runner  •  --  •  Norm  •  0 FPS"
+StatusLabel.TextColor3 = Theme.Text
 StatusLabel.Font = Enum.Font.GothamMedium
 StatusLabel.TextSize = 11
 StatusLabel.TextTruncate = Enum.TextTruncate.AtEnd
-StatusLabel.Parent = StatusPill
+StatusLabel.Parent = pill
 
-local MinBtn = Instance.new("TextButton")
-MinBtn.Size = UDim2.new(0, 32, 0, 28)
-MinBtn.Position = UDim2.new(1, -80, 0.5, -14)
-MinBtn.BackgroundColor3 = Theme.RowDark
-MinBtn.Text = "-"
-MinBtn.TextColor3 = Theme.TextMain
-MinBtn.Font = Enum.Font.GothamBold
-MinBtn.TextSize = 15
-MinBtn.Parent = TopBar
-Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 6)
+local function MakeHeaderBtn(txt, xOffset, bg)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0, 34, 0, 28)
+	b.Position = UDim2.new(1, xOffset, 0.5, -14)
+	b.BackgroundColor3 = bg or Theme.Card
+	b.Text = txt
+	b.TextColor3 = Theme.Text
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 14
+	b.Parent = Header
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+	return b
+end
+local MinBtn = MakeHeaderBtn("-", -84, Theme.Card)
+local CloseBtn = MakeHeaderBtn("×", -44, Theme.Danger)
 
-local CloseBtn = Instance.new("TextButton")
-CloseBtn.Size = UDim2.new(0, 32, 0, 28)
-CloseBtn.Position = UDim2.new(1, -42, 0.5, -14)
-CloseBtn.BackgroundColor3 = Theme.RowDark
-CloseBtn.Text = "×"
-CloseBtn.TextColor3 = Theme.TextMain
-CloseBtn.Font = Enum.Font.GothamBold
-CloseBtn.TextSize = 18
-CloseBtn.Parent = TopBar
-Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
-MakeDraggable(MainFrame, TopBar)
+local divider = Instance.new("Frame")
+divider.Size = UDim2.new(1, -24, 0, 1)
+divider.Position = UDim2.new(0, 12, 0, 52)
+divider.BackgroundColor3 = Theme.Stroke
+divider.BorderSizePixel = 0
+divider.Parent = Window
 
--- Sidebar
-local Sidebar = Instance.new("Frame")
-Sidebar.Size = UDim2.new(0, 174, 1, -60)
-Sidebar.Position = UDim2.new(0, 12, 0, 54)
+local Sidebar = Instance.new("ScrollingFrame")
+Sidebar.Size = UDim2.new(0, 184, 1, -68)
+Sidebar.Position = UDim2.new(0, 12, 0, 60)
 Sidebar.BackgroundTransparency = 1
-Sidebar.Parent = MainFrame
-local SidebarLayout = Instance.new("UIListLayout", Sidebar)
-SidebarLayout.Padding = UDim.new(0, 7)
+Sidebar.ScrollBarThickness = 2
+Sidebar.CanvasSize = UDim2.new(0, 0, 0, 0)
+Sidebar.Parent = Window
+local sideList = Instance.new("UIListLayout", Sidebar)
+sideList.Padding = UDim.new(0, 7)
+Track(sideList:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+	Sidebar.CanvasSize = UDim2.new(0, 0, 0, sideList.AbsoluteContentSize.Y + 8)
+end))
 
--- Content Area
-local ContentArea = Instance.new("Frame")
-ContentArea.Size = UDim2.new(1, -204, 1, -60)
-ContentArea.Position = UDim2.new(0, 194, 0, 54)
-ContentArea.BackgroundColor3 = Theme.PanelDark
-ContentArea.BorderSizePixel = 0
-ContentArea.Parent = MainFrame
-Instance.new("UICorner", ContentArea).CornerRadius = UDim.new(0, 8)
-local contentStroke = Instance.new("UIStroke", ContentArea)
-contentStroke.Color = Theme.Stroke
+local Content = Instance.new("Frame")
+Content.Size = UDim2.new(1, -216, 1, -68)
+Content.Position = UDim2.new(0, 204, 0, 60)
+Content.BackgroundColor3 = Theme.Surface
+Content.Parent = Window
+Instance.new("UICorner", Content).CornerRadius = UDim.new(0, 10)
+Instance.new("UIStroke", Content).Color = Theme.Stroke
 
-local Tabs, TabButtons = {}, {}
+local Pages, TabBtns = {}, {}
 
 local function CreateTab(name)
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(1, 0, 0, 36)
-	btn.BackgroundColor3 = Theme.PanelDark
-	btn.Text = name
-	btn.TextColor3 = Theme.TextMuted
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 12
-	btn.Parent = Sidebar
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
-	local bStroke = Instance.new("UIStroke", btn)
-	bStroke.Color = Theme.Stroke
-	bStroke.Thickness = 1
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, -6, 0, 38)
+	b.BackgroundColor3 = Theme.Card
+	b.Text = "  " .. name
+	b.TextColor3 = Theme.Muted
+	b.TextXAlignment = Enum.TextXAlignment.Left
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.Parent = Sidebar
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
 
 	local page = Instance.new("ScrollingFrame")
 	page.Size = UDim2.new(1, -20, 1, -18)
 	page.Position = UDim2.new(0, 10, 0, 9)
 	page.BackgroundTransparency = 1
 	page.ScrollBarThickness = 3
-	page.ScrollBarImageColor3 = Theme.Accent
+	page.ScrollBarImageColor3 = Theme.AccentBright
 	page.CanvasSize = UDim2.new(0, 0, 0, 0)
 	page.Visible = false
-	page.Parent = ContentArea
+	page.Parent = Content
 
-	local layout = Instance.new("UIListLayout", page)
-	layout.Padding = UDim2.new(0, 8)
-	TrackConn(layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-		page.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 10)
+	local list = Instance.new("UIListLayout", page)
+	list.Padding = UDim.new(0, 8)
+	Track(list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+		page.CanvasSize = UDim2.new(0, 0, 0, list.AbsoluteContentSize.Y + 10)
 	end))
 
-	Tabs[name], TabButtons[name] = page, btn
-	TrackConn(btn.MouseButton1Click:Connect(function()
-		for k, p in pairs(Tabs) do
+	Pages[name], TabBtns[name] = page, b
+	Track(b.MouseButton1Click:Connect(function()
+		for k, p in pairs(Pages) do
 			local active = (k == name)
 			p.Visible = active
-			TweenService:Create(TabButtons[k], TweenInfo.new(0.14), {
-				BackgroundColor3 = active and Theme.Accent or Theme.PanelDark,
-				TextColor3 = active and Color3.fromRGB(255, 255, 255) or Theme.TextMuted,
+			TweenService:Create(TabBtns[k], TweenInfo.new(0.14), {
+				BackgroundColor3 = active and Theme.Accent or Theme.Card,
+				TextColor3 = active and Color3.fromRGB(255, 255, 255) or Theme.Muted,
 			}):Play()
 		end
 	end))
 	return page
 end
 
-local function AddSectionHeader(page, text)
-	local lbl = Instance.new("TextLabel")
-	lbl.Size = UDim2.new(1, 0, 0, 22)
-	lbl.BackgroundTransparency = 1
-	lbl.Text = string.upper(text)
-	lbl.TextColor3 = Theme.AccentHover
-	lbl.Font = Enum.Font.GothamBold
-	lbl.TextSize = 11
-	lbl.TextXAlignment = Enum.TextXAlignment.Left
-	lbl.Parent = page
+local function AddSection(page, text)
+	local l = Instance.new("TextLabel")
+	l.Size = UDim2.new(1, 0, 0, 22)
+	l.BackgroundTransparency = 1
+	l.Text = string.upper(text)
+	l.TextColor3 = Theme.AccentBright
+	l.Font = Enum.Font.GothamBlack
+	l.TextSize = 11
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = page
 end
 
-local function AddRow(page, labelText)
+local function AddRow(page, text)
 	local row = Instance.new("Frame")
-	row.Size = UDim2.new(1, 0, 0, 44)
-	row.BackgroundColor3 = Theme.RowDark
+	row.Size = UDim2.new(1, 0, 0, 42)
+	row.BackgroundColor3 = Theme.Card
 	row.Parent = page
-	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
-	local stroke = Instance.new("UIStroke", row)
-	stroke.Color = Theme.Stroke
-
-	local label = Instance.new("TextLabel")
-	label.Size = UDim2.new(1, -205, 1, 0)
-	label.Position = UDim2.new(0, 14, 0, 0)
-	label.BackgroundTransparency = 1
-	label.Text = labelText
-	label.TextColor3 = Theme.TextMain
-	label.Font = Enum.Font.GothamMedium
-	label.TextSize = 12
-	label.TextXAlignment = Enum.TextXAlignment.Left
-	label.Parent = row
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 8)
+	Instance.new("UIStroke", row).Color = Theme.Stroke
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -210, 1, 0)
+	lbl.Position = UDim2.new(0, 14, 0, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = text
+	lbl.TextColor3 = Theme.Text
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 12
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = row
 	return row
 end
 
-local function AddToggleRow(page, id, labelText, initialValue)
-	local row = AddRow(page, labelText)
-	local pill = Instance.new("TextButton")
-	pill.Size = UDim2.new(0, 68, 0, 26)
-	pill.Position = UDim2.new(1, -80, 0.5, -13)
-	pill.Font = Enum.Font.GothamBold
-	pill.TextSize = 11
-	pill.Parent = row
-	Instance.new("UICorner", pill).CornerRadius = UDim.new(0, 6)
-
-	local function SetVisual(state)
-		pill.Text = state and "ON" or "OFF"
-		pill.BackgroundColor3 = state and Theme.ToggleOn or Theme.ToggleOff
-		pill.TextColor3 = Color3.fromRGB(255, 255, 255)
+local function AddToggle(page, id, text, initState)
+	local row = AddRow(page, text)
+	local pillBtn = Instance.new("TextButton")
+	pillBtn.Size = UDim2.new(0, 66, 0, 24)
+	pillBtn.Position = UDim2.new(1, -78, 0.5, -12)
+	pillBtn.Font = Enum.Font.GothamBold
+	pillBtn.TextSize = 10
+	pillBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	pillBtn.Parent = row
+	Instance.new("UICorner", pillBtn).CornerRadius = UDim.new(0, 6)
+	local current = initState
+	local function Paint(s)
+		current = not not s
+		pillBtn.Text = current and "ON" or "OFF"
+		pillBtn.BackgroundColor3 = current and Theme.On or Theme.Off
 	end
+	Paint(initState)
+	RegisterSetter(id, Paint)
+	Track(pillBtn.MouseButton1Click:Connect(function() SetToggle(id, not current) end))
+end
 
-	SetVisual(initialValue)
-	RegisterToggleSetter(id, SetVisual)
-	TrackConn(pill.MouseButton1Click:Connect(function()
-		SetToggleState(id, pill.Text ~= "ON")
+local function AddSlider(page, text, initVal, minV, maxV, step, cb)
+	local row = AddRow(page, text)
+	local val = initVal
+	local vLbl = Instance.new("TextLabel")
+	vLbl.Size = UDim2.new(0, 44, 0, 20)
+	vLbl.Position = UDim2.new(1, -56, 0.5, -10)
+	vLbl.BackgroundColor3 = Theme.Bg
+	vLbl.Text = tostring(val)
+	vLbl.TextColor3 = Theme.AccentBright
+	vLbl.Font = Enum.Font.GothamBold
+	vLbl.TextSize = 11
+	vLbl.Parent = row
+	Instance.new("UICorner", vLbl).CornerRadius = UDim.new(0, 5)
+
+	local track = Instance.new("Frame")
+	track.Size = UDim2.new(0, 126, 0, 6)
+	track.Position = UDim2.new(1, -190, 0.5, -3)
+	track.BackgroundColor3 = Theme.Bg
+	track.Parent = row
+	Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
+
+	local fill = Instance.new("Frame")
+	fill.Size = UDim2.new(math.clamp((val - minV) / math.max(maxV - minV, 1), 0, 1), 0, 1, 0)
+	fill.BackgroundColor3 = Theme.Accent
+	fill.Parent = track
+	Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+	local dragging = false
+	local function setFromX(x)
+		local alpha = math.clamp((x - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+		local raw = minV + alpha * (maxV - minV)
+		val = math.clamp(math.floor((raw / step) + 0.5) * step, minV, maxV)
+		local norm = math.clamp((val - minV) / math.max(maxV - minV, 1), 0, 1)
+		fill.Size = UDim2.new(norm, 0, 1, 0)
+		vLbl.Text = tostring(val)
+		cb(val)
+		RefreshStatus()
+	end
+	Track(track.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging = true; setFromX(inp.Position.X)
+		end
+	end))
+	Track(UserInputService.InputChanged:Connect(function(inp)
+		if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+			setFromX(inp.Position.X)
+		end
+	end))
+	Track(UserInputService.InputEnded:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
 	end))
 end
 
-local function AddStepperRow(page, labelText, initialValue, step, minVal, maxVal, onChange)
-	local row = AddRow(page, labelText)
-	local value = initialValue
-
-	local valLabel = Instance.new("TextLabel")
-	valLabel.Size = UDim2.new(0, 48, 0, 26)
-	valLabel.Position = UDim2.new(1, -108, 0.5, -13)
-	valLabel.BackgroundColor3 = Theme.BgDark
-	valLabel.Text = tostring(value)
-	valLabel.TextColor3 = Theme.TextMain
-	valLabel.Font = Enum.Font.GothamBold
-	valLabel.TextSize = 11
-	valLabel.Parent = row
-	Instance.new("UICorner", valLabel).CornerRadius = UDim.new(0, 5)
-
-	local minus = Instance.new("TextButton")
-	minus.Size = UDim2.new(0, 26, 0, 26)
-	minus.Position = UDim2.new(1, -138, 0.5, -13)
-	minus.BackgroundColor3 = Theme.ToggleOff
-	minus.Text = "-"
-	minus.TextColor3 = Color3.fromRGB(255, 255, 255)
-	minus.Font = Enum.Font.GothamBold
-	minus.TextSize = 14
-	minus.Parent = row
-	Instance.new("UICorner", minus).CornerRadius = UDim.new(0, 5)
-
-	local plus = Instance.new("TextButton")
-	plus.Size = UDim2.new(0, 26, 0, 26)
-	plus.Position = UDim2.new(1, -56, 0.5, -13)
-	plus.BackgroundColor3 = Theme.Accent
-	plus.Text = "+"
-	plus.TextColor3 = Color3.fromRGB(255, 255, 255)
-	plus.Font = Enum.Font.GothamBold
-	plus.TextSize = 14
-	plus.Parent = row
-	Instance.new("UICorner", plus).CornerRadius = UDim.new(0, 5)
-
-	local function UpdateVal(delta)
-		value = math.clamp(value + delta, minVal, maxVal)
-		valLabel.Text = tostring(value)
-		onChange(value)
-		RefreshStatusLabel()
-	end
-	TrackConn(minus.MouseButton1Click:Connect(function() UpdateVal(-step) end))
-	TrackConn(plus.MouseButton1Click:Connect(function() UpdateVal(step) end))
+local function AddWideBtn(page, text, cb, bg)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, 0, 0, 36)
+	b.BackgroundColor3 = bg or Theme.Card
+	b.Text = text
+	b.TextColor3 = Theme.Text
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 11
+	b.Parent = page
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+	Instance.new("UIStroke", b).Color = Theme.Stroke
+	Track(b.MouseButton1Click:Connect(cb))
+	return b
 end
 
-local function AddActionRow(page, labelText, buttonText, onClick, accentColor)
-	local row = AddRow(page, labelText)
-	local btn = Instance.new("TextButton")
-	btn.Size = UDim2.new(0, 98, 0, 26)
-	btn.Position = UDim2.new(1, -110, 0.5, -13)
-	btn.BackgroundColor3 = accentColor or Theme.ToggleOff
-	btn.Text = buttonText
-	btn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	btn.Font = Enum.Font.GothamBold
-	btn.TextSize = 11
-	btn.Parent = row
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-	TrackConn(btn.MouseButton1Click:Connect(onClick))
-	return btn
-end
-
-local CaptureButtons = {}
-local function ResetCaptureButtons()
-	for _, btn in ipairs(CaptureButtons) do
-		if btn and btn.Parent then
-			btn.BackgroundColor3 = Theme.Accent
-			btn.Text = "Set Key"
-		end
+local CaptureBtns = {}
+local function ResetCapture()
+	for _, b in ipairs(CaptureBtns) do
+		if b and b.Parent then b.BackgroundColor3 = Theme.Accent; b.Text = "Set Key" end
 	end
 end
 
-local function AddKeybindRow(page, labelText)
-	local row = AddRow(page, labelText)
-
-	local keyLabel = Instance.new("TextButton")
-	keyLabel.Size = UDim2.new(0, 88, 0, 26)
-	keyLabel.Position = UDim2.new(1, -200, 0.5, -13)
-	keyLabel.BackgroundColor3 = Theme.BgDark
-	keyLabel.Text = Config.DodgeKey.Name
-	keyLabel.TextColor3 = Theme.TextMain
-	keyLabel.Font = Enum.Font.GothamBold
-	keyLabel.TextSize = 11
-	keyLabel.Parent = row
-	Instance.new("UICorner", keyLabel).CornerRadius = UDim.new(0, 5)
-	table.insert(KeybindLabels, keyLabel)
-
-	local cycleBtn = Instance.new("TextButton")
-	cycleBtn.Size = UDim2.new(0, 34, 0, 26)
-	cycleBtn.Position = UDim2.new(1, -108, 0.5, -13)
-	cycleBtn.BackgroundColor3 = Theme.ToggleOff
-	cycleBtn.Text = "⇄"
-	cycleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	cycleBtn.Font = Enum.Font.GothamBold
-	cycleBtn.TextSize = 13
-	cycleBtn.Parent = row
-	Instance.new("UICorner", cycleBtn).CornerRadius = UDim.new(0, 5)
-
-	local captureBtn = Instance.new("TextButton")
-	captureBtn.Size = UDim2.new(0, 60, 0, 26)
-	captureBtn.Position = UDim2.new(1, -68, 0.5, -13)
-	captureBtn.BackgroundColor3 = Theme.Accent
-	captureBtn.Text = "Set Key"
-	captureBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
-	captureBtn.Font = Enum.Font.GothamBold
-	captureBtn.TextSize = 10
-	captureBtn.Parent = row
-	Instance.new("UICorner", captureBtn).CornerRadius = UDim.new(0, 5)
-	table.insert(CaptureButtons, captureBtn)
-
-	local function StartCapture()
-		AwaitingDodgeKeybind = true
-		keyLabel.Text = "Press..."
-		captureBtn.BackgroundColor3 = Theme.Warn
-		captureBtn.Text = "..."
+local function SetKeybind(kc)
+	if typeof(kc) ~= "EnumItem" or kc.EnumType ~= Enum.KeyCode then return end
+	Config.DodgeKey = kc
+	State.AwaitingKeybind = false
+	for _, lbl in ipairs(KeybindLabels) do
+		if lbl and lbl.Parent then lbl.Text = kc.Name end
 	end
-
-	TrackConn(captureBtn.MouseButton1Click:Connect(StartCapture))
-	TrackConn(keyLabel.MouseButton1Click:Connect(StartCapture))
-
-	TrackConn(cycleBtn.MouseButton1Click:Connect(function()
-		local currentIdx = 1
-		for i, k in ipairs(DodgeKeyPresets) do
-			if k == Config.DodgeKey then
-				currentIdx = i
-				break
-			end
-		end
-		local nextKey = DodgeKeyPresets[(currentIdx % #DodgeKeyPresets) + 1]
-		ResetCaptureButtons()
-		SetDodgeKeybind(nextKey)
-	end))
+	RefreshStatus()
 end
 
-local MainTab = CreateTab("Auto Dodge")
+local RunnerTab = CreateTab("Runner Farm")
+local CatcherTab = CreateTab("Catcher Farm")
 local VisualsTab = CreateTab("Visuals / ESP")
-local MovementTab = CreateTab("Movement")
-local AutomationTab = CreateTab("Automation")
+local LobbyTab = CreateTab("Lobby & AFK")
 local SettingsTab = CreateTab("Settings")
 
-AddSectionHeader(MainTab, "Dodge Protection")
-AddToggleRow(MainTab, "Dodge", "Auto-Dodge [B]", Config.AutoDodge_Enabled)
-AddStepperRow(MainTab, "Dodge Radius (studs)", Config.DodgeRadius, 2, 6, 40, function(v) Config.DodgeRadius = v end)
-AddActionRow(MainTab, "Manual Trigger", "Dodge Now", function() TriggerDodgeKey(true) end, Theme.Accent)
+AddSection(RunnerTab, "Runner Automation")
+AddToggle(RunnerTab, "AutoRunnerFarm", "Runner Auto-Farm (Safezone + Dodge)", Config.AutoRunnerFarm_Enabled)
+AddToggle(RunnerTab, "AutoCross", "Auto Cross Arena", Config.AutoCross_Enabled)
+AddToggle(RunnerTab, "AutoGems", "Smart Gem Collector", Config.AutoGems_Enabled)
+AddToggle(RunnerTab, "GemSkipDanger", "Skip Gems Near Chaser", Config.GemSkipDanger)
+AddToggle(RunnerTab, "AutoRevive", "Auto Revive Downed Teammates", Config.AutoRevive_Enabled)
+AddToggle(RunnerTab, "AutoClone", "Auto Clone Ability", Config.AutoClone_Enabled)
+AddToggle(RunnerTab, "Dodge", "Auto-Dodge [B]", Config.AutoDodge_Enabled)
+AddToggle(RunnerTab, "AvoidCatchers", "Chaser Prediction Dodge", Config.AvoidCatchers)
+AddToggle(RunnerTab, "SmoothMovement", "Smooth Runner Turning", Config.SmoothMovement)
+AddSlider(RunnerTab, "Dodge Radius", Config.DodgeRadius, 6, 50, 2, function(v) Config.DodgeRadius = v end)
+AddSlider(RunnerTab, "Dash Distance", Config.DodgeDashDistance, 4, 24, 2, function(v) Config.DodgeDashDistance = v end)
+AddSlider(RunnerTab, "Flight Speed", Config.FlightSpeed, 24, 140, 4, function(v) Config.FlightSpeed = v end)
+AddSlider(RunnerTab, "Gem Scan Range", Config.GemRange, 40, 400, 20, function(v) Config.GemRange = v end)
+AddSlider(RunnerTab, "Runner Turn Rate", Config.TurnRate, 2, 20, 1, function(v) Config.TurnRate = v end)
+AddWideBtn(RunnerTab, "Manual Dodge / Dash Now", function() TriggerDodge(true, nil) end, Theme.Accent)
+AddWideBtn(RunnerTab, "Set Finish Here", function()
+	local r = GetRoot(LocalPlayer.Character)
+	if r then
+		State.CustomFinishPos = r.Position
+		if SubStatusLabel then SubStatusLabel.Text = "Custom finish saved at your position." end
+	end
+end, Theme.Card)
+FlyBtn = AddWideBtn(RunnerTab, "Fly To Finish", FlyToFinish, Theme.Card)
 
-AddSectionHeader(VisualsTab, "Player Highlights")
-AddToggleRow(VisualsTab, "ESP", "Role ESP (Red/Green) [N]", Config.ESP_Enabled)
-AddActionRow(VisualsTab, "Clear Active Highlights", "Clear ESP", ClearAllESP)
+local modes = { "Impulse", "CFrame", "Key", "Hybrid" }
+local modeBtn
+modeBtn = AddWideBtn(RunnerTab, "Dodge Method: " .. Config.DodgeMethod, function()
+	local idx = 1
+	for i, m in ipairs(modes) do if m == Config.DodgeMethod then idx = i; break end end
+	Config.DodgeMethod = modes[(idx % #modes) + 1]
+	modeBtn.Text = "Dodge Method: " .. Config.DodgeMethod
+end, Theme.Card)
 
-AddSectionHeader(MovementTab, "Character Mobility")
-AddToggleRow(MovementTab, "Speed", "Speed Boost [V]", Config.SpeedBoost_Enabled)
-AddStepperRow(MovementTab, "Boost WalkSpeed", Config.BoostSpeed, 2, 16, 60, function(v) Config.BoostSpeed = v end)
+AddSection(CatcherTab, "Catcher Automation")
+AddToggle(CatcherTab, "AutoCatcherChase", "Auto-Chase Runners", Config.AutoCatcherChase_Enabled)
+AddToggle(CatcherTab, "SmoothTurn", "Smooth Catcher Turning", Config.SmoothTurn)
+AddToggle(CatcherTab, "SmartPriority", "Smart Target Priority", Config.SmartPriority)
+AddToggle(CatcherTab, "AutoMelee", "Auto-Melee / Catch", Config.AutoMelee_Enabled)
+AddToggle(CatcherTab, "UseMouseClickMelee", "Use Mouse Click Melee", Config.UseMouseClickMelee)
+AddToggle(CatcherTab, "AutoTackle", "Auto-Tackle", Config.AutoTackle_Enabled)
+AddSlider(CatcherTab, "Melee Reach", Config.MeleeReach, 4, 20, 1, function(v) Config.MeleeReach = v end)
+AddSlider(CatcherTab, "Tackle Range", Config.TackleRange, 6, 26, 1, function(v) Config.TackleRange = v end)
+AddSlider(CatcherTab, "Catcher Turn Rate", Config.TurnRateCatcher, 4, 24, 1, function(v) Config.TurnRateCatcher = v end)
 
-AddSectionHeader(AutomationTab, "Proximity & Status")
-AddToggleRow(AutomationTab, "Alerts", "Proximity Status Alerts", Config.Alerts_Enabled)
-AddActionRow(AutomationTab, "Force Role Refresh", "Refresh", function()
-	UpdateESP()
-	RefreshStatusLabel()
-end)
+AddSection(VisualsTab, "Highlights & Speed")
+AddToggle(VisualsTab, "ESP", "Role ESP (Red/Green/Amber) [N]", Config.ESP_Enabled)
+AddToggle(VisualsTab, "Speed", "Speed Boost [V]", Config.SpeedBoost_Enabled)
+AddToggle(VisualsTab, "ForceSpeedLoop", "Force Speed Loop", Config.ForceSpeedLoop)
+AddSlider(VisualsTab, "Boost WalkSpeed", Config.BoostSpeed, 16, 60, 2, function(v) Config.BoostSpeed = v end)
+AddToggle(VisualsTab, "Alerts", "Proximity Status Alerts", Config.Alerts_Enabled)
+AddWideBtn(VisualsTab, "Clear Active Highlights", ClearESP, Theme.Card)
 
-AddSectionHeader(SettingsTab, "Controls & Cleanup")
-AddToggleRow(SettingsTab, "TouchHUD", "Mobile Quick-HUD", Config.TouchHUD_Enabled)
-RegisterToggleSetter("TouchHUD", function(state)
-	QuickHUD.Visible = state
-end)
-AddKeybindRow(SettingsTab, "Dodge Keybind")
+AddSection(LobbyTab, "Lobby & Progression")
+AddToggle(LobbyTab, "AutoSpinWheel", "Auto Spin Wheel", Config.AutoSpinWheel_Enabled)
+AddSlider(LobbyTab, "Wheel Interval (s)", Config.WheelSpinInterval, 6, 30, 1, function(v) Config.WheelSpinInterval = v end)
+AddToggle(LobbyTab, "AutoClaimJourney", "Auto Claim Journey Rewards", Config.AutoClaimJourney_Enabled)
+AddSlider(LobbyTab, "Journey Interval (s)", Config.JourneyClaimInterval, 1, 15, 1, function(v) Config.JourneyClaimInterval = v end)
+AddToggle(LobbyTab, "AutoMapVote", "Auto Vote Map", Config.AutoMapVote_Enabled)
+local mapVoteBtn
+mapVoteBtn = AddWideBtn(LobbyTab, "Map Vote Slot: " .. Config.MapVoteSlot, function()
+	local idx = table.find(MAP_VOTE_SLOT_IDS, Config.MapVoteSlot) or 1
+	Config.MapVoteSlot = MAP_VOTE_SLOT_IDS[(idx % #MAP_VOTE_SLOT_IDS) + 1]
+	mapVoteBtn.Text = "Map Vote Slot: " .. Config.MapVoteSlot
+end, Theme.Card)
+AddToggle(LobbyTab, "AutoJoin", "Auto Join / Deploy", Config.AutoJoin_Enabled)
+AddToggle(LobbyTab, "ClosePopups", "Auto Close Popups", Config.ClosePopups_Enabled)
+AddToggle(LobbyTab, "AntiAFK", "Anti-AFK (VirtualUser)", Config.AntiAFK_Enabled)
+AddToggle(LobbyTab, "DisableBuiltinAFK", "Disable Built-in AFK Flag", Config.DisableBuiltinAFK_Enabled)
+AddWideBtn(LobbyTab, "Rebuild World Cache", function() RefreshWorldCache(true); UpdateESP(); RefreshStatus() end, Theme.Card)
 
--- Footer status bar inside Settings
-local FooterCard = Instance.new("Frame")
-FooterCard.Size = UDim2.new(1, 0, 0, 36)
-FooterCard.BackgroundColor3 = Theme.BgDark
-FooterCard.Parent = SettingsTab
-Instance.new("UICorner", FooterCard).CornerRadius = UDim.new(0, 6)
+AddSection(SettingsTab, "Hub & Controls")
+AddToggle(SettingsTab, "TouchHUD", "Mobile Quick-HUD", Config.TouchHUD_Enabled)
+
+local discordRow = AddRow(SettingsTab, "JazzHub  •  discord.gg/Jazzhub")
+local copyBtn = Instance.new("TextButton")
+copyBtn.Size = UDim2.new(0, 84, 0, 24)
+copyBtn.Position = UDim2.new(1, -96, 0.5, -12)
+copyBtn.BackgroundColor3 = Theme.Accent
+copyBtn.Text = "Copy Link"
+copyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+copyBtn.Font = Enum.Font.GothamBold
+copyBtn.TextSize = 10
+copyBtn.Parent = discordRow
+Instance.new("UICorner", copyBtn).CornerRadius = UDim.new(0, 6)
+Track(copyBtn.MouseButton1Click:Connect(function()
+	if type(setclipboard) == "function" then
+		pcall(setclipboard, "https://discord.gg/Jazzhub")
+		copyBtn.Text = "Copied!"
+		task.delay(1.2, function()
+			if copyBtn and copyBtn.Parent then copyBtn.Text = "Copy Link" end
+		end)
+	end
+end))
+
+local keyRow = AddRow(SettingsTab, "Dodge Keybind")
+local kBtn = Instance.new("TextButton")
+kBtn.Size = UDim2.new(0, 86, 0, 24)
+kBtn.Position = UDim2.new(1, -198, 0.5, -12)
+kBtn.BackgroundColor3 = Theme.Bg
+kBtn.Text = Config.DodgeKey.Name
+kBtn.TextColor3 = Theme.Text
+kBtn.Font = Enum.Font.GothamBold
+kBtn.TextSize = 11
+kBtn.Parent = keyRow
+Instance.new("UICorner", kBtn).CornerRadius = UDim.new(0, 6)
+table.insert(KeybindLabels, kBtn)
+
+local cycleBtn = Instance.new("TextButton")
+cycleBtn.Size = UDim2.new(0, 34, 0, 24)
+cycleBtn.Position = UDim2.new(1, -108, 0.5, -12)
+cycleBtn.BackgroundColor3 = Theme.Off
+cycleBtn.Text = "⇄"
+cycleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+cycleBtn.Font = Enum.Font.GothamBold
+cycleBtn.TextSize = 13
+cycleBtn.Parent = keyRow
+Instance.new("UICorner", cycleBtn).CornerRadius = UDim.new(0, 6)
+
+local capBtn = Instance.new("TextButton")
+capBtn.Size = UDim2.new(0, 62, 0, 24)
+capBtn.Position = UDim2.new(1, -70, 0.5, -12)
+capBtn.BackgroundColor3 = Theme.Accent
+capBtn.Text = "Set Key"
+capBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+capBtn.Font = Enum.Font.GothamBold
+capBtn.TextSize = 10
+capBtn.Parent = keyRow
+Instance.new("UICorner", capBtn).CornerRadius = UDim.new(0, 6)
+table.insert(CaptureBtns, capBtn)
+
+local function BeginCapture()
+	State.AwaitingKeybind = true
+	kBtn.Text = "Press..."
+	capBtn.BackgroundColor3 = Theme.Warn
+	capBtn.Text = "..."
+end
+Track(capBtn.MouseButton1Click:Connect(BeginCapture))
+Track(kBtn.MouseButton1Click:Connect(BeginCapture))
+Track(cycleBtn.MouseButton1Click:Connect(function()
+	local idx = 1
+	for i, k in ipairs(DodgeKeyPresets) do if k == Config.DodgeKey then idx = i; break end end
+	ResetCapture()
+	SetKeybind(DodgeKeyPresets[(idx % #DodgeKeyPresets) + 1])
+end))
+
+AddWideBtn(SettingsTab, "Rejoin Server", function()
+	pcall(function()
+		if #Players:GetPlayers() <= 1 then
+			TeleportService:Teleport(game.PlaceId, LocalPlayer)
+		else
+			TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer)
+		end
+	end)
+end, Theme.Card)
+
+local footer = Instance.new("Frame")
+footer.Size = UDim2.new(1, 0, 0, 34)
+footer.BackgroundColor3 = Theme.Bg
+footer.Parent = SettingsTab
+Instance.new("UICorner", footer).CornerRadius = UDim.new(0, 8)
 SubStatusLabel = Instance.new("TextLabel")
 SubStatusLabel.Size = UDim2.new(1, -16, 1, 0)
 SubStatusLabel.Position = UDim2.new(0, 8, 0, 0)
 SubStatusLabel.BackgroundTransparency = 1
 SubStatusLabel.Text = "Status: Ready"
-SubStatusLabel.TextColor3 = Theme.TextMuted
+SubStatusLabel.TextColor3 = Theme.Muted
 SubStatusLabel.Font = Enum.Font.GothamMedium
 SubStatusLabel.TextSize = 11
 SubStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
-SubStatusLabel.Parent = FooterCard
+SubStatusLabel.Parent = footer
 
-local function UnloadScript()
-	if Unloaded then return end
-	Unloaded = true
-	AwaitingDodgeKeybind = false
+local function Unload()
+	if State.Unloaded then return end
+	State.Unloaded = true
+	Hub.cleaned = true
+	State.AwaitingKeybind = false
+	Config.AutoMelee_Enabled = false
+	Config.AutoRunnerFarm_Enabled = false
+	Config.AutoCatcherChase_Enabled = false
+	StopFlight()
 	Config.SpeedBoost_Enabled = false
 	UpdateSpeed(true)
-	ClearAllESP()
-	for _, conn in ipairs(Connections) do
-		pcall(function() conn:Disconnect() end)
-	end
+	ClearESP()
+	for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
 	table.clear(Connections)
-	ScreenGui:Destroy()
+	pcall(function() ScreenGui:Destroy() end)
+	pcall(function() ESPFolder:Destroy() end)
+	if Hub.genv.JazzHubUnload == Unload then Hub.genv.JazzHubUnload = nil end
+	if _G.JazzHub_Unload == Unload then _G.JazzHub_Unload = nil end
 end
+Hub.genv.JazzHubUnload = Unload
+_G.JazzHub_Unload = Unload
+AddWideBtn(SettingsTab, "Disconnect & Remove UI", Unload, Theme.Danger)
 
-AddActionRow(SettingsTab, "Disconnect & Remove UI", "Unload", UnloadScript, Theme.Danger)
+TabBtns["Runner Farm"].BackgroundColor3 = Theme.Accent
+TabBtns["Runner Farm"].TextColor3 = Color3.fromRGB(255, 255, 255)
+Pages["Runner Farm"].Visible = true
 
--- Activate first tab
-TabButtons["Auto Dodge"].BackgroundColor3 = Theme.Accent
-TabButtons["Auto Dodge"].TextColor3 = Color3.fromRGB(255, 255, 255)
-Tabs["Auto Dodge"].Visible = true
-
-local function SetWindowVisible(vis)
-	MainFrame.Visible = vis
-	ReopenBtn.Visible = not vis
+local function SetOpen(open)
+	Window.Visible = open
+	ReopenBtn.Visible = not open
 end
-TrackConn(MinBtn.MouseButton1Click:Connect(function() SetWindowVisible(false) end))
-TrackConn(CloseBtn.MouseButton1Click:Connect(function() SetWindowVisible(false) end))
-TrackConn(ReopenBtn.MouseButton1Click:Connect(function() SetWindowVisible(true) end))
+SetOpen(true)
+Track(MinBtn.MouseButton1Click:Connect(function() SetOpen(false) end))
+Track(CloseBtn.MouseButton1Click:Connect(function() SetOpen(false) end))
+Track(ReopenBtn.MouseButton1Click:Connect(function() SetOpen(true) end))
 
--- [ 6. KEYBINDS, TEAM/RESPAWN HOOKS & CLEANUP ] --
-TrackConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
-	if Unloaded then return end
-
-	if AwaitingDodgeKeybind then
+Track(UserInputService.InputBegan:Connect(function(input, gp)
+	if State.Unloaded then return end
+	if State.AwaitingKeybind then
 		if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode ~= Enum.KeyCode.Unknown then
-			if input.KeyCode == Enum.KeyCode.Escape then
-				SetDodgeKeybind(Config.DodgeKey)
-			else
-				SetDodgeKeybind(input.KeyCode)
-			end
-			ResetCaptureButtons()
+			if input.KeyCode ~= Enum.KeyCode.Escape then SetKeybind(input.KeyCode) end
+			State.AwaitingKeybind = false
+			ResetCapture()
 		end
 		return
 	end
-
-	if gameProcessed then return end
-	if input.KeyCode == Config.MenuToggleKey then
-		SetWindowVisible(not MainFrame.Visible)
-	elseif input.KeyCode == Enum.KeyCode.V then
-		SetToggleState("Speed", not Config.SpeedBoost_Enabled)
-	elseif input.KeyCode == Enum.KeyCode.B then
-		SetToggleState("Dodge", not Config.AutoDodge_Enabled)
-	elseif input.KeyCode == Enum.KeyCode.N then
-		SetToggleState("ESP", not Config.ESP_Enabled)
+	if gp then return end
+	if input.KeyCode == Config.MenuToggleKey then SetOpen(not Window.Visible)
+	elseif input.KeyCode == Config.DodgeKey then TriggerDodge(false, nil)
+	elseif input.KeyCode == Enum.KeyCode.V then SetToggle("Speed", not Config.SpeedBoost_Enabled)
+	elseif input.KeyCode == Enum.KeyCode.B then SetToggle("Dodge", not Config.AutoDodge_Enabled)
+	elseif input.KeyCode == Enum.KeyCode.N then SetToggle("ESP", not Config.ESP_Enabled)
 	end
 end))
 
-local function HookCharacterAttributes(player, char)
-	if not char then return end
-	for _, attr in ipairs({ "IsChaser", "Chaser", "Role", "Team" }) do
-		TrackConn(char:GetAttributeChangedSignal(attr):Connect(function()
-			if Unloaded then return end
-			if player == LocalPlayer then RefreshStatusLabel() else ApplyPlayerESP(player) end
-		end))
-	end
-	TrackConn(char.ChildAdded:Connect(function(child)
-		if Unloaded or not child:IsA("Tool") then return end
-		if player == LocalPlayer then RefreshStatusLabel() else ApplyPlayerESP(player) end
-	end))
-end
-
-local function HookPlayer(player)
-	TrackConn(player:GetPropertyChangedSignal("Team"):Connect(function()
-		if Unloaded then return end
-		if player == LocalPlayer then RefreshStatusLabel() else ApplyPlayerESP(player) end
-	end))
-
-	for _, attr in ipairs({ "IsChaser", "Chaser", "Role", "Team" }) do
-		TrackConn(player:GetAttributeChangedSignal(attr):Connect(function()
-			if Unloaded then return end
-			if player == LocalPlayer then RefreshStatusLabel() else ApplyPlayerESP(player) end
-		end))
-	end
-
-	if player.Character then
-		HookCharacterAttributes(player, player.Character)
-	end
-
-	TrackConn(player.CharacterAdded:Connect(function(char)
-		HookCharacterAttributes(player, char)
-		task.wait(0.15)
-		if Unloaded then return end
-		ApplyPlayerESP(player)
-		if player == LocalPlayer then
-			SavedNormalSpeed = nil
-			UpdateSpeed(false)
-			RefreshStatusLabel()
-		end
-	end))
-end
-
-for _, player in ipairs(Players:GetPlayers()) do
-	HookPlayer(player)
-end
-TrackConn(Players.PlayerAdded:Connect(HookPlayer))
-
-TrackConn(Players.PlayerRemoving:Connect(function(player)
-	local hl = ESPObjects[player]
-	if hl then
-		pcall(function() hl:Destroy() end)
-		ESPObjects[player] = nil
-	end
+Track(LocalPlayer.Idled:Connect(function()
+	if State.Unloaded or not Config.AntiAFK_Enabled then return end
+	pcall(function()
+		local vu = game:GetService("VirtualUser")
+		vu:CaptureController()
+		vu:ClickButton2(Vector2.new())
+	end)
 end))
 
--- [ 7. MAIN LOOP ] --
-TrackConn(RunService.Heartbeat:Connect(function(dt)
-	if Unloaded then return end
-	CheckAutoDodge()
-	if Config.ForceSpeedLoop or Config.SpeedBoost_Enabled then
-		UpdateSpeed(false)
+if CoH.available then
+	if CoH.ArmoryEvent then
+		Track(CoH.ArmoryEvent.OnClientEvent:Connect(function(kind, payload)
+			if kind == "State" and type(payload) == "table" then State.profile = nil end
+		end))
+		pcall(function() CoH.ArmoryEvent:FireServer("Get") end)
 	end
+	if CoH.GemEvent then pcall(function() CoH.GemEvent:FireServer("Sync") end) end
+	if CoH.SpinWheelEvent then
+		Track(CoH.SpinWheelEvent.OnClientEvent:Connect(function(kind, payload)
+			if kind == "State" and type(payload) == "table" then
+				State.wheelCredits = tonumber(payload.credits) or 0
+				if payload.result or payload.message then State.wheelSpinning = false end
+			end
+		end))
+		pcall(function() CoH.SpinWheelEvent:FireServer("State") end)
+	end
+	if CoH.JourneyEvent then
+		Track(CoH.JourneyEvent.OnClientEvent:Connect(function(action, data)
+			if action == "State" and type(data) == "table" then
+				State.journeyLoaded = data.loaded == true
+				State.journeySeasonId = data.seasonId or (CoH.JourneyConfig and CoH.JourneyConfig.SeasonId)
+				State.journeyClaimInFlight = false
+			end
+		end))
+		pcall(function() CoH.JourneyEvent:FireServer("Get") end)
+	end
+end
 
+local function HookPlayer(p)
+	Track(p:GetPropertyChangedSignal("Team"):Connect(function()
+		if State.Unloaded then return end
+		if p == LocalPlayer then RefreshStatus() else ApplyESP(p) end
+	end))
+	Track(p.CharacterRemoving:Connect(function() ClearESPForPlayer(p) end))
+	Track(p.CharacterAdded:Connect(function()
+		task.wait(0.2)
+		if State.Unloaded then return end
+		EnsureGuiAttached()
+		ApplyESP(p)
+		if p == LocalPlayer then State.SavedWalkSpeed = nil; State.profile = nil; UpdateSpeed(false); RefreshStatus() end
+	end))
+end
+
+for _, p in ipairs(Players:GetPlayers()) do HookPlayer(p) end
+Track(Players.PlayerAdded:Connect(HookPlayer))
+Track(Players.PlayerRemoving:Connect(function(p) ClearESPForPlayer(p) end))
+
+task.spawn(function()
+	while not State.Unloaded do
+		local now = os.clock()
+		EnsureGuiAttached()
+		StepAutoRevive()
+		StepAutoClone()
+		StepPopupAndJoinCleaner()
+		StepAutoGems()
+		StepAutoCross()
+		StepLobbyAutomation(now)
+		task.wait(0.75)
+	end
+end)
+
+Track(RunService.Heartbeat:Connect(function(dt)
+	if State.Unloaded then return end
 	local now = os.clock()
-	if (now - LastESPUpdate) >= Config.ESPInterval then
-		LastESPUpdate = now
+	RefreshPing(now)
+	CheckDodge()
+	StepRunnerFarm(now, dt)
+	StepAutoMelee()
+	StepFlightController(dt)
+
+	if Config.SpeedBoost_Enabled then UpdateSpeed(false)
+	elseif Config.ForceSpeedLoop and State.SavedWalkSpeed ~= nil then UpdateSpeed(true) end
+
+	if (now - State.LastESPUpdate) >= Config.ESPInterval then
+		State.LastESPUpdate = now
 		UpdateESP()
 		UpdateScale(false)
-		local fps = dt > 0 and math.floor(1 / dt) or 0
-		RefreshStatusLabel(fps)
+		RefreshStatus(dt > 0 and math.floor(1 / dt) or 0)
 	end
 end))
 
+RefreshWorldCache(true)
 UpdateESP()
-RefreshStatusLabel(0)
-print("JazzHub Huss Valley UI Loaded (Purple/Dark + Mobile/Desktop)!")
+RefreshStatus(0)
+print("[JazzHub] Mounted in:", GuiParent:GetFullName())
