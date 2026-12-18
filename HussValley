@@ -123,6 +123,7 @@ do
 
 		CoH.MovementProfiles = safeRequire(Movement and Movement:FindFirstChild("MovementProfiles"))
 		CoH.BoostInput = safeRequire(Movement and Movement:FindFirstChild("BoostInput"))
+		CoH.ControlGate = safeRequire(Movement and Movement:FindFirstChild("ControlGate"))
 		CoH.ContactCatchConfig = safeRequire(Game and Game:FindFirstChild("ContactCatchConfig"))
 		CoH.TacklePrediction = safeRequire(Game and Game:FindFirstChild("TacklePrediction"))
 		CoH.RescueConfig = safeRequire(Game and Game:FindFirstChild("RescueConfig"))
@@ -178,7 +179,7 @@ local Config = {
 	JourneyClaimInterval = 3.0,
 	AvoidCatchers = true,
 	PredictionTime = 0.65,
-	AvoidStrength = 1.8,
+	AvoidStrength = 2.2,
 	PanicDistance = 15,
 	CatcherPrediction = 0.45,
 	SmartPriority = true,
@@ -193,14 +194,14 @@ local Config = {
 	EdgeLookAhead = 14,
 
 	DodgeRadius = 24,
-	DodgeCooldown = 1.15,
+	DodgeCooldown = 0.85,
 	DodgeKey = Enum.KeyCode.Q,
 	DodgeDashDistance = 11,
 	DodgeImpulsePower = 62,
 	DodgeMethod = "Hybrid",
 
-	MeleeReach = 8,
-	MeleeCooldown = 0.28,
+	MeleeReach = 9,
+	MeleeCooldown = 0.35,
 	TackleRange = 12,
 	TackleCooldown = 1.2,
 	ReviveRange = 14,
@@ -429,6 +430,20 @@ local function IsAlive(char)
 	return hum ~= nil and hum.Health > 0 and not IsDowned(char)
 end
 
+local function CanMoveCoH()
+	if LocalPlayer:GetAttribute("ClientReady") ~= true then return false end
+	local session = CoH.Session
+	if session and (session:GetAttribute("GlobalPaused") == true or session:GetAttribute("MapChanging") == true) then
+		return false
+	end
+	local char = LocalPlayer.Character
+	if not char or char:GetAttribute("Ragdolled") == true or char:GetAttribute("GearMotion") == true or char:GetAttribute("MovementLocked") == true then
+		return false
+	end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	return hum and hum.Health > 0 and not hum.PlatformStand and not hum.Sit
+end
+
 local function RefreshPing(now)
 	if now - State.pingAt < 0.5 then return end
 	State.pingAt = now
@@ -544,9 +559,9 @@ local function RefreshWorldCache(force)
 	State.LastCacheUpdate = now
 
 	local gems, finishes = {}, {}
-	local runnerGems = workspace:FindFirstChild("LocalRunnerGems")
+	local runnerGems = workspace:FindFirstChild("LocalRunnerGems") or workspace:FindFirstChild("Gems") or workspace:FindFirstChild("Gem")
 	if runnerGems then
-		for _, obj in ipairs(runnerGems:GetChildren()) do
+		for _, obj in ipairs(runnerGems:GetDescendants()) do
 			if obj:IsA("BasePart") then table.insert(gems, obj) end
 		end
 	end
@@ -631,7 +646,9 @@ local function ChooseSafeGoal(pos)
 	if not a or not b then return nil end
 
 	if not State.routeActive or not State.routeTargetSide then
-		local start = InZone(pos, a) and a or (InZone(pos, b) and b or (flat(pos - a.center).Magnitude <= flat(pos - b.center).Magnitude and a or b))
+		local start = (InZone(pos, a) and not InZone(pos, b)) and a
+			or (InZone(pos, b) and not InZone(pos, a)) and b
+			or (flat(pos - a.center).Magnitude <= flat(pos - b.center).Magnitude and a or b)
 		local target = start == a and b or a
 		State.routeActive = true
 		State.routeComplete = false
@@ -643,24 +660,16 @@ local function ChooseSafeGoal(pos)
 
 	local target = State.routeTargetSide == a.name and a or b
 	local other = target == a and b or a
-	if InZone(pos, target) then
-		local moved = State.routeCompletePos and flat(pos - State.routeCompletePos).Magnitude or 0
-		if State.routeComplete and moved >= 5 and (os.clock() - State.routeCompleteAt) >= 0.25 then
-			State.routeComplete = false
-			State.routeStartSide = target.name
-			State.routeTargetSide = other.name
-			State.runnerGoal = ZoneDeepPoint(other, target, pos.Y) or Vector3.new(other.center.X, pos.Y, other.center.Z)
-			return State.runnerGoal
-		end
-		if not State.routeComplete then
-			State.routeComplete = true
-			State.routeCompletePos = pos
-			State.routeCompleteAt = os.clock()
-		end
+	if InZone(pos, target) and HasFloorAt(pos, pos.Y) then
+		State.routeComplete = true
+		State.routeCompletePos = pos
+		State.routeCompleteAt = os.clock()
+		State.runnerGoal = nil
 		return nil
 	end
 
-	State.runnerGoal = ZoneDeepPoint(target, other, pos.Y) or Vector3.new(target.center.X, pos.Y, target.center.Z)
+	State.runnerGoal = State.runnerGoal and Vector3.new(State.runnerGoal.X, pos.Y, State.runnerGoal.Z)
+		or ZoneDeepPoint(target, other, pos.Y)
 	return State.runnerGoal
 end
 
@@ -693,7 +702,11 @@ local function ChooseEdgeDirection(pos, desired, goal)
 	local inward = center and flat(center - pos) or Vector3.zero
 	if inward.Magnitude > 0.05 then inward = inward.Unit else inward = -desired end
 
-	local candidates = { inward, RotateFlat(inward, 35), RotateFlat(inward, -35), RotateFlat(inward, 70), RotateFlat(inward, -70), RotateFlat(desired, 90), RotateFlat(desired, -90) }
+	local candidates = {
+		inward, RotateFlat(inward, 35), RotateFlat(inward, -35),
+		RotateFlat(inward, 70), RotateFlat(inward, -70),
+		RotateFlat(desired, 90), RotateFlat(desired, -90),
+	}
 	local best, bestScore = inward, -math.huge
 	for _, c in ipairs(candidates) do
 		if not InvisWallHit(pos, c, 10) then
@@ -711,23 +724,36 @@ local function RefreshCatchers(now)
 	State.catcherCacheAt = now
 	table.clear(State.catchers)
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= LocalPlayer and IsChaser(p) and IsAlive(p.Character) then
-			table.insert(State.catchers, p)
+		if p ~= LocalPlayer and p:GetAttribute("GameRole") == "Catcher" and p:GetAttribute("RunState") == "Active" then
+			local c, r = p.Character, GetRoot(p.Character)
+			if c and r and IsAlive(c) and c:GetAttribute("MovementLocked") ~= true then
+				table.insert(State.catchers, p)
+			end
 		end
 	end
 end
 
 local function UpdateThreats(now, pos)
-	if (now - State.threatAt) < 0.05 then return State.threats end
+	if (now - State.threatAt) < 0.045 then return State.threats end
 	State.threatAt = now
 	table.clear(State.threats)
+	local cfg = CoH.ContactCatchConfig
+	local dangerBase = math.max(8, (cfg and tonumber(cfg.MinForward)) or 0)
+		+ ((cfg and tonumber(cfg.HandRadius)) or 0)
+		+ ((cfg and tonumber(cfg.ContactPadding)) or 0)
+		+ ((cfg and tonumber(cfg.RunnerRadius)) or 0)
+	local flatPos = flat(pos)
+
 	for _, p in ipairs(State.catchers) do
 		local r = GetRoot(p.Character)
 		if r then
 			local cur = flat(r.Position)
-			local dist = (cur - pos).Magnitude
+			local offset = cur - flatPos
+			local dist = offset.Magnitude
 			if dist <= 105 then
 				local vel = flat(r.AssemblyLinearVelocity)
+				local closing = dist > 0.05 and math.max(0, vel:Dot(-offset.Unit)) or 0
+				local ttd = closing > 0.5 and math.max(0, (dist - dangerBase) / closing) or (dist <= dangerBase and 0 or math.huge)
 				local pred = cur + vel * math.clamp(Config.PredictionTime + State.ping * 0.85, 0.28, 1.15)
 				table.insert(State.threats, {
 					player = p,
@@ -735,6 +761,7 @@ local function UpdateThreats(now, pos)
 					distance = dist,
 					predicted = pred,
 					tackle = p.Character and p.Character:GetAttribute("TackleActive") == true,
+					collisionRisk = ttd <= 0.72 or dist <= dangerBase * 1.35,
 				})
 			end
 		end
@@ -762,7 +789,7 @@ local function ChooseRunnerDirection(pos, goal, threats)
 				local away = flat(pos - th.predicted)
 				if away.Magnitude > 0.05 then
 					local weight = (th.distance <= Config.PanicDistance and 14 or 5) * Config.AvoidStrength
-					if th.tackle then weight *= 1.4 end
+					if th.tackle or th.collisionRisk then weight *= 1.5 end
 					score += c:Dot(away.Unit) * weight
 				end
 			end
@@ -924,27 +951,30 @@ local function StepAutoRevive()
 
 	for _, p in ipairs(Players:GetPlayers()) do
 		if p ~= LocalPlayer and not IsChaser(p) and p.Character and IsDowned(p.Character) then
-			local tRoot = GetRoot(p.Character)
-			if tRoot and (myRoot.Position - tRoot.Position).Magnitude <= math.max(Config.ReviveRange, rescueRange) then
-				if type(Hooks.Revive) == "function" then
-					local ok, handled = pcall(Hooks.Revive, p)
-					if ok and handled then return end
-				end
-				if CoH.RescueEvent and p.Character:GetAttribute("RescueAvailable") == true then
-					if State.reviveActiveUserId ~= p.UserId then
-						State.reviveActiveUserId = p.UserId
-						State.reviveStartedAt = now
-						pcall(function() CoH.RescueEvent:FireServer("Begin", p.UserId) end)
-					elseif (now - State.reviveStartedAt) >= rescueHold then
-						pcall(function() CoH.RescueEvent:FireServer("Finish", p.UserId) end)
-						State.reviveActiveUserId = nil
-						State.reviveStartedAt = now + rescueGrace + 0.5
+			local helper = p.Character:GetAttribute("RescueHelperId")
+			if helper == nil or helper == LocalPlayer.UserId then
+				local tRoot = GetRoot(p.Character)
+				if tRoot and (myRoot.Position - tRoot.Position).Magnitude <= math.max(Config.ReviveRange, rescueRange) then
+					if type(Hooks.Revive) == "function" then
+						local ok, handled = pcall(Hooks.Revive, p)
+						if ok and handled then return end
 					end
-					return
-				end
-				for _, desc in ipairs(p.Character:GetDescendants()) do
-					if desc:IsA("ProximityPrompt") or desc:IsA("ClickDetector") then
-						FirePromptOrClick(desc)
+					if CoH.RescueEvent and p.Character:GetAttribute("RescueAvailable") == true then
+						if State.reviveActiveUserId ~= p.UserId then
+							State.reviveActiveUserId = p.UserId
+							State.reviveStartedAt = now
+							pcall(function() CoH.RescueEvent:FireServer("Begin", p.UserId) end)
+						elseif (now - State.reviveStartedAt) >= rescueHold then
+							pcall(function() CoH.RescueEvent:FireServer("Finish", p.UserId) end)
+							State.reviveActiveUserId = nil
+							State.reviveStartedAt = now + rescueGrace + 0.5
+						end
+						return
+					end
+					for _, desc in ipairs(p.Character:GetDescendants()) do
+						if desc:IsA("ProximityPrompt") or desc:IsA("ClickDetector") then
+							FirePromptOrClick(desc)
+						end
 					end
 				end
 			end
@@ -1036,7 +1066,7 @@ end
 
 local function StepRunnerFarm(now, dt)
 	if not Config.AutoRunnerFarm_Enabled or IsChaser(LocalPlayer) then return end
-	if LocalPlayer:GetAttribute("InMatch") ~= true or tostring(LocalPlayer:GetAttribute("RunState") or "") ~= "Active" then return end
+	if LocalPlayer:GetAttribute("InMatch") ~= true or tostring(LocalPlayer:GetAttribute("RunState") or "") ~= "Active" or not CanMoveCoH() then return end
 	if State.ActiveController == "Fly" or State.ActiveController == "Dodge" or State.IsDodging then return end
 
 	local char = LocalPlayer.Character
@@ -1049,6 +1079,10 @@ local function StepRunnerFarm(now, dt)
 	local threats = UpdateThreats(now, root.Position)
 
 	local goal = ChooseSafeGoal(root.Position)
+	if not goal then
+		local other = State.routeTargetSide == (Cache.SafeA and Cache.SafeA.name) and Cache.SafeB or Cache.SafeA
+		goal = other and ZoneDeepPoint(other, nil, root.Position.Y)
+	end
 	if not goal then
 		hum:Move(Vector3.zero, false)
 		return
@@ -1069,6 +1103,18 @@ local function StepRunnerFarm(now, dt)
 	State.runnerPath = dir
 	hum.AutoRotate = true
 	hum:Move(dir, false)
+
+	if #threats > 0 and threats[1].collisionRisk and (now - State.LastDodgeTime) >= Config.DodgeCooldown then
+		if os.clock() >= (tonumber(char:GetAttribute("DashCooldownUntil")) or 0) then
+			if CoH.BoostInput and type(CoH.BoostInput.available) == "function" then
+				local ok, avail = pcall(CoH.BoostInput.available, LocalPlayer)
+				if ok and avail == true then
+					pcall(CoH.BoostInput.request, nil)
+					State.LastDodgeTime = now
+				end
+			end
+		end
+	end
 end
 
 local function StepPopupAndJoinCleaner()
@@ -1103,7 +1149,7 @@ local function StepLobbyAutomation(now)
 	if LocalPlayer:GetAttribute("InMatch") == true then return end
 
 	if Config.AutoSpinWheel_Enabled and CoH.SpinWheelEvent then
-		if (now - State.wheelLastStateAt) >= 2.0 then
+		if (now - State.wheelLastStateAt) >= 1.5 then
 			State.wheelLastStateAt = now
 			pcall(function() CoH.SpinWheelEvent:FireServer("State") end)
 		end
@@ -1119,8 +1165,8 @@ local function StepLobbyAutomation(now)
 		end
 	end
 
-	if Config.AutoClaimJourney_Enabled and CoH.JourneyEvent and CoH.JourneyConfig and State.journeyLoaded and not State.journeyClaimInFlight then
-		if (now - State.journeyLastClaimAt) >= Config.JourneyClaimInterval then
+	if Config.AutoClaimJourney_Enabled and CoH.JourneyEvent and CoH.JourneyConfig and not State.journeyClaimInFlight then
+		if (now - State.journeyLastClaimAt) >= math.max(2.5, Config.JourneyClaimInterval) then
 			local seasonId = State.journeySeasonId or CoH.JourneyConfig.SeasonId
 			if type(seasonId) == "string" and seasonId ~= "" then
 				State.journeyClaimInFlight = true
@@ -1135,21 +1181,24 @@ local function StepLobbyAutomation(now)
 	end
 
 	if Config.AutoMapVote_Enabled and CoH.MapVoteEvent and CoH.MapVoteState and CoH.MapVoteState:IsA("StringValue") then
-		if LocalPlayer:GetAttribute("AFK") ~= true and (now - State.mapVoteLastActionAt) >= 1.0 then
+		if LocalPlayer:GetAttribute("AFK") ~= true and (now - State.mapVoteLastActionAt) >= 0.75 then
 			local ok, decoded = pcall(function() return HttpService:JSONDecode(CoH.MapVoteState.Value) end)
-			if ok and type(decoded) == "table" and decoded.phase == "Voting" and decoded.token ~= nil then
+			local phase = ok and type(decoded) == "table" and (decoded.Phase or decoded.phase) or nil
+			local token = ok and type(decoded) == "table" and (decoded.Token or decoded.token) or nil
+			local options = ok and type(decoded) == "table" and (decoded.options or decoded.Options) or nil
+			if phase == "Voting" and token ~= nil and type(options) == "table" then
 				local idx = table.find(MAP_VOTE_SLOT_IDS, Config.MapVoteSlot) or 1
-				local option = type(decoded.options) == "table" and decoded.options[idx]
-				local optionId = type(option) == "table" and (option.id or option.Id or option.key or option.Key) or nil
+				local option = options[idx]
+				local optionId = type(option) == "table" and (option.Id or option.Key or option.id or option.key) or nil
 				if optionId ~= nil then
 					State.mapVoteLastActionAt = now
-					pcall(function() CoH.MapVoteEvent:FireServer("Vote", optionId, decoded.token) end)
+					pcall(function() CoH.MapVoteEvent:FireServer("Vote", optionId, token) end)
 				end
 			end
 		end
 	end
 
-	if Config.DisableBuiltinAFK_Enabled and CoH.PlayerPreferences and (now - State.afkLastRequestAt) >= 2.0 then
+	if Config.DisableBuiltinAFK_Enabled and CoH.PlayerPreferences and LocalPlayer:GetAttribute("AFK") == true and (now - State.afkLastRequestAt) >= 2.0 then
 		State.afkLastRequestAt = now
 		pcall(function() CoH.PlayerPreferences:FireServer("SetAFK", false) end)
 	end
@@ -1172,7 +1221,7 @@ local function EquipMeleeTool()
 	return nil
 end
 
-local function PerformCatchOrMelee(targetPlayer)
+local function PerformCatchOrMelee(targetPlayer, dir, originPos)
 	local now = os.clock()
 	if (now - State.LastMeleeTime) < Config.MeleeCooldown then return end
 	State.LastMeleeTime = now
@@ -1183,8 +1232,23 @@ local function PerformCatchOrMelee(targetPlayer)
 	end
 
 	if CoH.MeleeEvent then
-		State.meleeId += 1
-		pcall(function() CoH.MeleeEvent:FireServer(State.meleeId) end)
+		local gateBlocked = false
+		if CoH.ControlGate and type(CoH.ControlGate.reason) == "function" then
+			local okGate, reason = pcall(CoH.ControlGate.reason, LocalPlayer)
+			gateBlocked = okGate and reason ~= nil
+		end
+		if not gateBlocked then
+			State.meleeId += 1
+			pcall(function()
+				CoH.MeleeEvent:FireServer({
+					id = HttpService:GenerateGUID(false),
+					seq = State.meleeId,
+					at = workspace:GetServerTimeNow(),
+					direction = dir or Vector3.zAxis,
+					position = originPos or Vector3.zero,
+				})
+			end)
+		end
 	end
 
 	local tool = EquipMeleeTool()
@@ -1225,7 +1289,7 @@ local function GetNextRunnerTarget()
 end
 
 local function StepAutoMelee()
-	local chaseActive = Config.AutoCatcherChase_Enabled and IsChaser(LocalPlayer)
+	local chaseActive = Config.AutoCatcherChase_Enabled and IsChaser(LocalPlayer) and CanMoveCoH()
 	if not Config.AutoMelee_Enabled and not chaseActive then
 		if State.IsAutoMeleeRunning then
 			State.IsAutoMeleeRunning = false
@@ -1246,10 +1310,14 @@ local function StepAutoMelee()
 	local vel = flat(tRoot.AssemblyLinearVelocity)
 	local pred = tRoot.Position + vel * Config.CatcherPrediction
 	local dist = (myRoot.Position - tRoot.Position).Magnitude
+	local flatDir = flat(pred - myRoot.Position)
+	local moveDir = flatDir.Magnitude > 0.05 and flatDir.Unit or Vector3.zero
 
 	if Config.AutoTackle_Enabled and CoH.TacklePrediction and dist <= Config.TackleRange and (now - State.LastTackleTime) >= Config.TackleCooldown then
 		local char = LocalPlayer.Character
-		if not (char and char:GetAttribute("TackleActive") == true) then
+		local remOk, rem = pcall(CoH.TacklePrediction.remaining)
+		local ready = not (char and char:GetAttribute("TackleActive") == true) and (not remOk or (tonumber(rem) or 0) <= 0.02)
+		if ready then
 			State.LastTackleTime = now
 			pcall(CoH.TacklePrediction.request)
 		end
@@ -1257,9 +1325,8 @@ local function StepAutoMelee()
 
 	if chaseActive then
 		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-		local dir = flat(pred - myRoot.Position)
-		if hum and dir.Magnitude > 0.05 then
-			dir = dir.Unit
+		if hum and moveDir.Magnitude > 0.05 then
+			local dir = moveDir
 			if Config.SmoothTurn and State.catcherPath.Magnitude > 0.05 then
 				local alpha = math.clamp(1 - math.exp(-math.max(Config.TurnRateCatcher, 1) * 0.05), 0, 1)
 				local blended = State.catcherPath:Lerp(dir, alpha)
@@ -1277,8 +1344,10 @@ local function StepAutoMelee()
 			RequestFlight("Melee", pred, Config.MeleeReach * 0.85, nil, target)
 		else
 			myRoot.CFrame = CFrame.lookAt(myRoot.Position, tRoot.Position)
-			PerformCatchOrMelee(target)
+			PerformCatchOrMelee(target, moveDir, myRoot.Position)
 		end
+	elseif chaseActive and dist <= Config.MeleeReach then
+		PerformCatchOrMelee(target, moveDir, myRoot.Position)
 	end
 end
 
@@ -1460,7 +1529,6 @@ local function UpdateSpeed(restore)
 	end
 end
 
--- Custom JazzHub UI (Amethyst / Obsidian)
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "JazzHub_Custom_Gui"
 ScreenGui.Enabled = true
@@ -2121,6 +2189,27 @@ SubStatusLabel.TextSize = 11
 SubStatusLabel.TextXAlignment = Enum.TextXAlignment.Left
 SubStatusLabel.Parent = footer
 
+local function ResetFarmState()
+	if State.Unloaded then return end
+	State.IsDodging = false
+	State.IsAutoMeleeRunning = false
+	State.ActiveController = "None"
+	State.FlightGoal = nil
+	State.FlightTargetPlayer = nil
+	State.routeActive = false
+	State.routeComplete = false
+	State.runnerGoal = nil
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum and hum.Parent and not State.IsFlyingToFinish then
+		hum.PlatformStand = false
+	end
+	RefreshWorldCache(true)
+	RefreshStatus()
+end
+Hub.genv.JazzHub_ResetFarm = ResetFarmState
+_G.JazzHub_ResetFarm = ResetFarmState
+
 local function Unload()
 	if State.Unloaded then return end
 	State.Unloaded = true
@@ -2139,6 +2228,8 @@ local function Unload()
 	pcall(function() ESPFolder:Destroy() end)
 	if Hub.genv.JazzHubUnload == Unload then Hub.genv.JazzHubUnload = nil end
 	if _G.JazzHub_Unload == Unload then _G.JazzHub_Unload = nil end
+	if Hub.genv.JazzHub_ResetFarm == ResetFarmState then Hub.genv.JazzHub_ResetFarm = nil end
+	if _G.JazzHub_ResetFarm == ResetFarmState then _G.JazzHub_ResetFarm = nil end
 end
 Hub.genv.JazzHubUnload = Unload
 _G.JazzHub_Unload = Unload
@@ -2196,8 +2287,10 @@ if CoH.available then
 	if CoH.SpinWheelEvent then
 		Track(CoH.SpinWheelEvent.OnClientEvent:Connect(function(kind, payload)
 			if kind == "State" and type(payload) == "table" then
-				State.wheelCredits = tonumber(payload.credits) or 0
-				if payload.result or payload.message then State.wheelSpinning = false end
+				State.wheelCredits = tonumber(payload.Credits or payload.credits) or 0
+				if payload.Result or payload.Message or payload.result or payload.message then
+					State.wheelSpinning = false
+				end
 			end
 		end))
 		pcall(function() CoH.SpinWheelEvent:FireServer("State") end)
@@ -2205,8 +2298,8 @@ if CoH.available then
 	if CoH.JourneyEvent then
 		Track(CoH.JourneyEvent.OnClientEvent:Connect(function(action, data)
 			if action == "State" and type(data) == "table" then
-				State.journeyLoaded = data.loaded == true
-				State.journeySeasonId = data.seasonId or (CoH.JourneyConfig and CoH.JourneyConfig.SeasonId)
+				State.journeyLoaded = (data.Loaded == true) or (data.loaded == true)
+				State.journeySeasonId = data.SeasonId or data.seasonId or (CoH.JourneyConfig and CoH.JourneyConfig.SeasonId)
 				State.journeyClaimInFlight = false
 			end
 		end))
@@ -2225,7 +2318,13 @@ local function HookPlayer(p)
 		if State.Unloaded then return end
 		EnsureGuiAttached()
 		ApplyESP(p)
-		if p == LocalPlayer then State.SavedWalkSpeed = nil; State.profile = nil; UpdateSpeed(false); RefreshStatus() end
+		if p == LocalPlayer then
+			State.SavedWalkSpeed = nil
+			State.profile = nil
+			ResetFarmState()
+			UpdateSpeed(false)
+			RefreshStatus()
+		end
 	end))
 end
 
@@ -2266,6 +2365,63 @@ Track(RunService.Heartbeat:Connect(function(dt)
 		RefreshStatus(dt > 0 and math.floor(1 / dt) or 0)
 	end
 end))
+
+task.spawn(function()
+	local lastPos = nil
+	local idleTicks = 0
+	local lastTouch = 0
+
+	while not State.Unloaded and LocalPlayer and LocalPlayer.Parent do
+		task.wait(1.25)
+		if State.Unloaded then break end
+
+		local char = LocalPlayer.Character
+		local root = GetRoot(char)
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+		if char and char:GetAttribute("Ragdolled") ~= true and hum and not State.IsFlyingToFinish and State.ActiveController == "None" then
+			hum.PlatformStand = false
+		end
+
+		if not CoH.available and LocalPlayer:GetAttribute("ClientReady") == nil then
+			LocalPlayer:SetAttribute("ClientReady", true)
+		end
+
+		if root then
+			if lastPos and (root.Position - lastPos).Magnitude < 1.5 then
+				idleTicks += 1
+			else
+				idleTicks = 0
+			end
+			lastPos = root.Position
+
+			if idleTicks >= 4 then
+				idleTicks = 0
+				ResetFarmState()
+				UpdateESP()
+			end
+		end
+
+		local now = os.clock()
+		if firetouchinterest and root and (now - lastTouch) >= 1.0 then
+			lastTouch = now
+			for _, obj in ipairs(workspace:GetDescendants()) do
+				if obj:IsA("BasePart") then
+					local n = string.lower(obj.Name)
+					if string.find(n, "gem", 1, true) or string.find(n, "crystal", 1, true) or string.find(n, "shard", 1, true) then
+						if (obj.Position - root.Position).Magnitude <= 120 then
+							pcall(function()
+								firetouchinterest(root, obj, 0)
+								task.wait(0.03)
+								firetouchinterest(root, obj, 1)
+							end)
+						end
+					end
+				end
+			end
+		end
+	end
+end)
 
 RefreshWorldCache(true)
 UpdateESP()
