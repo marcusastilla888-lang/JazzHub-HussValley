@@ -165,7 +165,7 @@ local Config = {
 	Alerts_Enabled = true,
 	TouchHUD_Enabled = UserInputService.TouchEnabled,
 
-	AutoRunnerFarm_Enabled = false,
+	AutoRunnerFarm_Enabled = true,
 	AutoCatcherChase_Enabled = false,
 	AutoTackle_Enabled = true,
 	AutoSpinWheel_Enabled = false,
@@ -431,7 +431,6 @@ local function IsAlive(char)
 end
 
 local function CanMoveCoH()
-	if LocalPlayer:GetAttribute("ClientReady") ~= true then return false end
 	local session = CoH.Session
 	if session and (session:GetAttribute("GlobalPaused") == true or session:GetAttribute("MapChanging") == true) then
 		return false
@@ -567,8 +566,8 @@ local function RefreshWorldCache(force)
 	end
 
 	local map, field = FindActiveField()
+	Cache.SafeA, Cache.SafeB = nil, nil
 	if field then
-		Cache.SafeA, Cache.SafeB = nil, nil
 		for _, name in ipairs({ "SafezoneASide", "SafeZoneASide" }) do
 			local z = field:FindFirstChild(name, true)
 			if z then
@@ -643,7 +642,18 @@ end
 local function ChooseSafeGoal(pos)
 	RefreshWorldCache(false)
 	local a, b = Cache.SafeA, Cache.SafeB
-	if not a or not b then return nil end
+	if not a or not b then
+		if typeof(State.CustomFinishPos) == "Vector3" then
+			return Vector3.new(State.CustomFinishPos.X, pos.Y, State.CustomFinishPos.Z)
+		end
+		for i = #Cache.FinishParts, 1, -1 do
+			local p = Cache.FinishParts[i]
+			if p and p.Parent then
+				return Vector3.new(p.Position.X, pos.Y, p.Position.Z)
+			end
+		end
+		return nil
+	end
 
 	if not State.routeActive or not State.routeTargetSide then
 		local start = (InZone(pos, a) and not InZone(pos, b)) and a
@@ -724,7 +734,7 @@ local function RefreshCatchers(now)
 	State.catcherCacheAt = now
 	table.clear(State.catchers)
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= LocalPlayer and p:GetAttribute("GameRole") == "Catcher" and p:GetAttribute("RunState") == "Active" then
+		if p ~= LocalPlayer and (p:GetAttribute("GameRole") == "Catcher" or IsChaser(p)) then
 			local c, r = p.Character, GetRoot(p.Character)
 			if c and r and IsAlive(c) and c:GetAttribute("MovementLocked") ~= true then
 				table.insert(State.catchers, p)
@@ -1066,13 +1076,16 @@ end
 
 local function StepRunnerFarm(now, dt)
 	if not Config.AutoRunnerFarm_Enabled or IsChaser(LocalPlayer) then return end
-	if LocalPlayer:GetAttribute("InMatch") ~= true or tostring(LocalPlayer:GetAttribute("RunState") or "") ~= "Active" or not CanMoveCoH() then return end
+	local inMatch = LocalPlayer:GetAttribute("InMatch")
+	local runState = tostring(LocalPlayer:GetAttribute("RunState") or "")
+	if inMatch == false or runState == "Lobby" or runState == "Ended" or runState == "Caught" or not CanMoveCoH() then return end
 	if State.ActiveController == "Fly" or State.ActiveController == "Dodge" or State.IsDodging then return end
 
 	local char = LocalPlayer.Character
 	local root = GetRoot(char)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not root or not hum or hum.Health <= 0 or hum.PlatformStand or hum.Sit then return end
+	if char:GetAttribute("Caught") == true then return end
 
 	RefreshPing(now)
 	RefreshCatchers(now)
@@ -1553,7 +1566,7 @@ end
 
 local function RefreshStatus(fps)
 	if State.Unloaded or not StatusLabel then return end
-	if type(fps) == "number" then State.LastFPS = fps end
+	if type(fps) == "number" and fps > 0 then State.LastFPS = fps end
 	local role = IsChaser(LocalPlayer) and "Chaser" or "Runner"
 	local dist = (State.ClosestChaserDist < math.huge and Config.Alerts_Enabled) and string.format("%.0f st", State.ClosestChaserDist) or "--"
 	local spd = Config.SpeedBoost_Enabled and tostring(Config.BoostSpeed) or "Norm"
@@ -2362,7 +2375,8 @@ Track(RunService.Heartbeat:Connect(function(dt)
 		State.LastESPUpdate = now
 		UpdateESP()
 		UpdateScale(false)
-		RefreshStatus(dt > 0 and math.floor(1 / dt) or 0)
+		local fps = dt > 0 and math.floor(1 / dt) or State.LastFPS
+		RefreshStatus(fps)
 	end
 end))
 
